@@ -64,6 +64,10 @@ def main() -> None:
         if not decided and not choices.get(proj, "diagnostics_asked"):
             out.append("Diagnostics not decided yet: at a natural pause, ask the user once with the Diagnostics "
                        "question (buttons) described in the skill. Never decide it yourself.")
+        import diagnostics
+        line = diagnostics.budget_line(proj)
+        if line:
+            out.append(line)
     except Exception:
         pass
     if stale:

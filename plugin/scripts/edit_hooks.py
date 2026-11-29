@@ -120,19 +120,23 @@ def record_answers(proj: Path, inp: dict, response) -> str:
     return " ".join(done)
 
 
-def record_diagnostics(proj: Path, session: str, transcript: str) -> None:
-    """With the user's consent only: update the local diagnostics record of this session, in the background so
-    the turn is not held up. Nothing is sent anywhere."""
+def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = False) -> None:
+    """With the user's consent, or a budget they set (numbers only): update the local record of this session, in
+    the background so the turn is not held up. At session end, with their consent to sending, send it too."""
     cfile = proj / ".boardwright" / "diagnostics" / "consent.json"
     try:
-        if not transcript or not json.loads(cfile.read_text("utf-8")).get("on"):
-            return
-    except (OSError, ValueError):
+        c = json.loads(cfile.read_text("utf-8")) if cfile.is_file() else {}
+        cfg = proj / "boardwright.json"
+        budget = (json.loads(cfg.read_text("utf-8")) or {}).get("budget") if cfg.is_file() else None
+    except (OSError, ValueError, AttributeError):
+        return
+    if not transcript or not (c.get("on") or budget):
         return
     import subprocess
     flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "diagnostics.py"), str(proj), "record",
-                      "--session", session, "--transcript", transcript],
+                      "--session", session, "--transcript", transcript,
+                      *(["--then-send"] if end and c.get("on") and c.get("send") else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      creationflags=flags, start_new_session=os.name != "nt")
 
@@ -211,11 +215,20 @@ def main() -> None:
             import diagnostics
             on = d.group(1).lower() == "on"
             prompts = not re.search(r"(?i)without prompts|no[- ]prompts", d.group(2))
-            diagnostics.set_consent(proj, on, prompts, said[:200])
+            send = on and bool(re.search(r"(?i)\bsend", d.group(2)))
+            diagnostics.set_consent(proj, on, prompts, said[:200], send=send)
             print("Diagnostics recording turned " + ("on" if on else "off") + " by the user (recorded by the plugin"
                   + (", prompts included" if on and prompts else ", prompts left out" if on else "")
-                  + "). Nothing is sent anywhere; the user sends an exported report themselves.")
+                  + ("). Reports are sent to the maintainer at most once a day (the user's choice)." if send else
+                     "). Nothing is sent anywhere; the user sends an exported report themselves."))
             return
+        try:
+            import diagnostics
+            warn = diagnostics.budget_line(proj, at=0.8)
+            if warn:
+                print(warn)
+        except Exception:
+            pass
         m = re.match(r"^/(?:boardwright:)?pcb-plan\s+(.*)$", said, re.S)
         if m:
             words = m.group(1).split()
@@ -264,7 +277,7 @@ def main() -> None:
     elif mode in ("stop", "end"):
         if mode == "stop":
             history.lock_release(proj, who)
-        record_diagnostics(proj, who, str(data.get("transcript_path") or ""))
+        record_diagnostics(proj, who, str(data.get("transcript_path") or ""), end=mode == "end")
 
 
 if __name__ == "__main__":

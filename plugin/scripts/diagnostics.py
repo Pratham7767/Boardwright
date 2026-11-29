@@ -6,6 +6,15 @@
     python scripts/diagnostics.py <project> report
     python scripts/diagnostics.py <project> export
     python scripts/diagnostics.py <project> delete
+    python scripts/diagnostics.py <project> budget                      tokens and cost used against the budget
+    python scripts/diagnostics.py <project> send [--now]                send the report to the maintainer (opt-in)
+
+Budget: boardwright.json {"budget": {"tokens": N, "usd": X}} (either or both). Setting a budget lets the hooks
+count this project's token use locally (numbers only: no prompts, tool names or errors unless diagnostics are
+on); the session start and each prompt then say how much is used, and at 100 % Claude is told to stop and ask.
+Sending: only when the user typed `/boardwright:pcb-diagnostics on ... send` and the plugin's diagnostics.json
+has an https "endpoint". It sends report.json (no prompt text unless prompts are on) and engine results, at
+most once a day, from the session-end hook; `send --now` sends at once.
 
 Nothing happens unless the user agreed (.boardwright/diagnostics/consent.json). Nothing is ever sent anywhere:
 export writes a zip next to the report and the user sends it themselves. The transcripts are read
@@ -169,16 +178,17 @@ def _read_json(p: Path, default):
 def consent(proj) -> dict:
     d = _read_json(diag_dir(proj) / "consent.json", {})
     return {"on": bool(d.get("on")), "prompts": bool(d.get("prompts")), "since": d.get("since") or "",
-            "typed": d.get("typed") or ""}
+            "typed": d.get("typed") or "", "send": bool(d.get("on") and d.get("send"))}
 
 
-def set_consent(proj, on: bool, prompts: bool, typed: str = "", since: str | None = None) -> dict:
+def set_consent(proj, on: bool, prompts: bool, typed: str = "", since: str | None = None,
+                send: bool = False) -> dict:
     old = consent(proj)
     if on and old["on"] and old["since"] and since is None:
         since = old["since"]
     rec = {"on": bool(on), "prompts": bool(prompts),
            "since": since or datetime.now(timezone.utc).isoformat(timespec="seconds"),
-           "typed": typed or ""}
+           "typed": typed or "", "send": bool(on and send)}
     _write_json(diag_dir(proj, True) / "consent.json", rec)
     return rec
 
@@ -444,9 +454,53 @@ def _safe_id(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", s)[:100] or "session"
 
 
+def budget_of(proj) -> dict:
+    """{"tokens": int, "usd": float} from boardwright.json "budget" (either may be missing), or {}."""
+    try:
+        b = json.loads((Path(proj) / "boardwright.json").read_text("utf-8")).get("budget") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    out = {}
+    for k, t in (("tokens", int), ("usd", float)):
+        try:
+            if b.get(k) is not None and t(b[k]) > 0:
+                out[k] = t(b[k])
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return out
+
+
+def usage_totals(proj) -> dict:
+    """All tokens (input, output, cache) and the API-equivalent cost recorded for this project so far."""
+    t = _agg_usage([r for S in load_sessions(proj) for r in S.get("usage", {}).values()])
+    return {"tokens": sum(t["tok"]), "usd": _cost_val(t), "requests": t["requests"]}
+
+
+def budget_line(proj, at: float = 0.0) -> str:
+    """One line on budget use, or "" without a budget (or below `at`, a fraction of the budget)."""
+    b = budget_of(proj)
+    if not b:
+        return ""
+    u = usage_totals(proj)
+    parts, frac = [], 0.0
+    if "tokens" in b:
+        frac = max(frac, u["tokens"] / b["tokens"])
+        parts.append(f"{u['tokens']:,} of {b['tokens']:,} tokens")
+    if "usd" in b and u["usd"] is not None:
+        frac = max(frac, u["usd"] / b["usd"])
+        parts.append(f"${u['usd']:.2f} of ${b['usd']:.2f} ({COST_LABEL})")
+    if frac < at:
+        return ""
+    line = f"Budget: {', '.join(parts)} used ({frac:.0%})."
+    if frac >= 1:
+        line += (" BUDGET REACHED: finish the current step, then stop and ask the user whether to raise the "
+                 "budget (boardwright.json \"budget\") before doing more.")
+    return line
+
+
 def record(proj, session_id: str, transcript) -> None:
     c = consent(proj)
-    if not c["on"]:
+    if not c["on"] and not budget_of(proj):
         return
     since = parse_ts(c["since"]) or datetime.fromtimestamp(0, timezone.utc)
     tpath = Path(transcript)
@@ -482,6 +536,11 @@ def record(proj, session_id: str, transcript) -> None:
     for kind, n in (Counter(_COUNTS) - before).items():
         S["redactions"][kind] = S["redactions"].get(kind, 0) + n
     S["recorder_errors"] = S["recorder_errors"][-20:]
+    if not c["on"]:                    # budget counting only: keep the numbers, nothing the user said or ran
+        keep = new_session(sid)
+        for k in ("usage", "msg_ids", "first_ts", "last_ts", "turns", "cost_state"):
+            keep[k] = S.get(k, keep[k])
+        S = keep
     _write_json(sf, S)
     _write_json(d / "state.json", state)
 
@@ -861,6 +920,61 @@ def cmd_export(proj) -> Path:
     return zp
 
 
+def engine_summary(proj) -> dict:
+    """The last routing engine run of this project (reports/engine.json): sizes and results only."""
+    e = _read_json(Path(proj) / "reports" / "engine.json", {})
+    if not isinstance(e, dict) or not e:
+        return {}
+    out = {k: e[k] for k in ("open_before", "open_after", "seconds", "variants", "dry_run") if k in e}
+    out["stages"] = [{"engine": s.get("engine"), "seconds": s.get("seconds"), "accepted": s.get("accepted"),
+                      "routed": len(s.get("routed_nets") or [])} for s in e.get("stages", []) if isinstance(s, dict)]
+    return out
+
+
+SEND_EVERY = 24 * 3600
+
+
+def cmd_send(proj, now: bool = False) -> str:
+    """Opt-in: POST report.json and the engine summary to the maintainer's endpoint. Never without the user's
+    typed consent to sending, never prompt text unless prompts are on, at most once a day unless now."""
+    c = consent(proj)
+    if not (c["on"] and c["send"]):
+        msg = "Not sent: sending is off. The user turns it on with /boardwright:pcb-diagnostics on and send."
+        print(msg)
+        return msg
+    cfg = _read_json(HERE / "diagnostics.json", {}) or {}
+    url = str(cfg.get("endpoint") or "").strip()
+    if not url.startswith("https://"):
+        msg = "Not sent: this plugin has no report address set up; use export and send the file yourself."
+        print(msg)
+        return msg
+    d = diag_dir(proj, True)
+    log = _read_json(d / "sent.json", {})
+    if not now and time.time() - float(log.get("at", 0) or 0) < SEND_EVERY:
+        return ""
+    cmd_report(proj)
+    rep = _read_json(d / "report.json", {})
+    if not c["prompts"]:
+        rep.pop("prompts", None)
+    body = {"boardwright_version": _bw_version(), "os": redact(platform.system()), "kicad": redact(_kicad_version()),
+            "report": rep, "engine": engine_summary(proj), "budget": budget_of(proj)}
+    import urllib.request
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json", "User-Agent": "boardwright-diagnostics"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ok = 200 <= r.status < 300
+    except Exception as e:
+        msg = f"Not sent: {type(e).__name__}"
+        print(msg)
+        return msg
+    if ok:
+        _write_json(d / "sent.json", {"at": time.time(), "bytes": len(json.dumps(body))})
+    msg = "Sent the diagnostics report." if ok else "Not sent: the report address refused it."
+    print(msg)
+    return msg
+
+
 def cmd_delete(proj) -> None:
     d = diag_dir(proj)
     removed = []
@@ -889,7 +1003,11 @@ def cmd_status(proj) -> None:
     print("Included: model names, token counts and cost estimates, tool names, tool errors and permission denials, "
           "failed gates, " + ("your prompts (redacted)." if c["prompts"] else "the number and length of your prompts (not their text)."))
     print("Never included: file contents, tool outputs, API request bodies. Secrets, e-mail addresses and your user name are redacted.")
+    print("Sending: " + ("ON (a report goes to the maintainer at most once a day)" if c["send"] else
+                         "off (nothing leaves this computer)"))
     print(f"Sessions recorded: {n}")
+    if budget_line(proj):
+        print(budget_line(proj))
     print(f"Total size: {_dir_size(d):,} bytes")
 
 
@@ -905,6 +1023,8 @@ def main(argv) -> int:
             tr = opt("--transcript")
             if tr:
                 record(proj, opt("--session"), tr)
+            if "--then-send" in args:
+                cmd_send(proj)
         except Exception:
             pass
         return 0
@@ -920,6 +1040,10 @@ def main(argv) -> int:
         cmd_export(proj)
     elif cmd == "delete":
         cmd_delete(proj)
+    elif cmd == "budget":
+        print(budget_line(proj) or 'No budget set (boardwright.json "budget": {"tokens": N, "usd": X}).')
+    elif cmd == "send":
+        cmd_send(proj, now="--now" in args)
     else:
         print("unknown command " + cmd)
         return 2

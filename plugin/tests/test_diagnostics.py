@@ -107,6 +107,23 @@ def main():
                         "--transcript", str(tr)], capture_output=True, text=True)
     check("record CLI silent with consent off", r.returncode == 0 and r.stdout == "" and not (d / "sessions").exists())
 
+    # a budget with consent off: numbers only, then the budget line
+    (proj / "boardwright.json").write_text(json.dumps({"budget": {"tokens": 1000}}), "utf-8")
+    check("budget read", D.budget_of(proj) == {"tokens": 1000}, str(D.budget_of(proj)))
+    D.record(proj, "sess-b", tr)
+    Sb = json.loads((d / "sessions" / "sess-b.json").read_text("utf-8"))
+    check("budget only: token use kept", len(Sb["usage"]) > 0)
+    check("budget only: no prompts, tools or errors kept",
+          not Sb["prompts"] and not Sb["tools"] and not Sb["errors"], str((Sb["prompts"], Sb["tools"], Sb["errors"])))
+    line = D.budget_line(proj)
+    check("budget line says it is reached", "BUDGET REACHED" in line and "of 1,000 tokens" in line, line)
+    (proj / "boardwright.json").write_text(json.dumps({"budget": {"tokens": 10 ** 9}}), "utf-8")
+    check("budget line quiet below the warning level", D.budget_line(proj, at=0.8) == "")
+    check("send refused without consent to send", D.cmd_send(proj).startswith("Not sent: sending is off"))
+    (proj / "boardwright.json").unlink()
+    for p in list((d / "sessions").glob("*")) + [d / "state.json"]:     # state.json: where each transcript was read to
+        p.unlink(missing_ok=True)
+
     # consent on
     D.set_consent(proj, True, True, "yes, record my prompts", since=since)
     check("consent read back", D.consent(proj)["on"] and D.consent(proj)["prompts"])
@@ -281,6 +298,43 @@ def main():
     t0 = time.time()
     D.record(proj, "big", big)
     check("larger transcript records quickly", time.time() - t0 < 5, f"{time.time() - t0:.1f}s")
+
+    # opt-in sending, to a fake address (nothing leaves this computer)
+    import urllib.request
+    sent = []
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_open(req, timeout=0):
+        sent.append(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+    real_open, real_here = urllib.request.urlopen, D.HERE
+    cfgdir = tmp / "plugin_scripts"
+    cfgdir.mkdir()
+    (cfgdir / "model_prices.json").write_text((SCRIPTS / "model_prices.json").read_text("utf-8"), "utf-8")
+    (cfgdir / "diagnostics.json").write_text(json.dumps({"endpoint": "https://reports.invalid/bw"}), "utf-8")
+    try:
+        urllib.request.urlopen, D.HERE = fake_open, cfgdir
+        D.set_consent(proj, True, False, "on, no prompts, send", send=True)
+        check("consent to send read back", D.consent(proj)["send"])
+        check("send posts once", D.cmd_send(proj) == "Sent the diagnostics report." and len(sent) == 1)
+        check("sent report has no prompt text", "prompts" not in sent[0]["report"], str(list(sent[0]["report"])))
+        check("a second send the same day waits", D.cmd_send(proj) == "" and len(sent) == 1)
+        check("send --now sends again", D.cmd_send(proj, now=True).startswith("Sent") and len(sent) == 2)
+        D.set_consent(proj, False, False, "off")
+        check("turning diagnostics off turns sending off", not D.consent(proj)["send"])
+        (cfgdir / "diagnostics.json").write_text(json.dumps({"endpoint": "http://plain.invalid"}), "utf-8")
+        D.set_consent(proj, True, False, "on and send", send=True)
+        check("a non-https address is refused", D.cmd_send(proj, now=True).startswith("Not sent: this plugin has no"))
+    finally:
+        urllib.request.urlopen, D.HERE = real_open, real_here
 
     # real transcripts smoke test
     root = Path.home() / ".claude" / "projects"

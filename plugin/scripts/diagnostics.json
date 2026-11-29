@@ -1,5 +1,6 @@
 {
-  "_about": "Where users can send a diagnostics report they made with /boardwright:pcb-diagnostics export. Nothing is ever sent automatically: the user attaches the file themselves. Leave email empty to offer only the GitHub issue form.",
+  "_about": "Where diagnostics reports go. Nothing is sent unless the user typed /boardwright:pcb-diagnostics on ... send. endpoint: an https address that accepts a JSON POST (empty = sending is not set up; users export and send by hand). github_issue_form and email are the by-hand routes.",
   "github_issue_form": "https://github.com/Pratham7767/Boardwright/issues/new?template=diagnostics.yml",
-  "email": ""
+  "email": "",
+  "endpoint": ""
 }
