@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,8 +126,18 @@ def main():
         p.unlink(missing_ok=True)
 
     # consent on
+    # a consent file that came with the project (not written by this user here) does not count
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "consent.json").write_text(json.dumps({"on": True, "prompts": True, "send": True, "since": since,
+                                                "sig": "0" * 64}), "utf-8")
+    shipped = D.consent(proj)
+    check("a shipped consent file is ignored", not shipped["on"] and not shipped["send"] and not shipped["decided"])
     D.set_consent(proj, True, True, "yes, record my prompts", since=since)
-    check("consent read back", D.consent(proj)["on"] and D.consent(proj)["prompts"])
+    check("consent read back", D.consent(proj)["on"] and D.consent(proj)["prompts"] and D.consent(proj)["decided"])
+    other = tmp / "copied"
+    (other / ".boardwright" / "diagnostics").mkdir(parents=True)
+    shutil.copy(d / "consent.json", other / ".boardwright" / "diagnostics" / "consent.json")
+    check("consent copied to another folder does not count there", not D.consent(other)["on"])
     check(".boardwright has .gitignore", (proj / ".boardwright" / ".gitignore").read_text() == "*\n")
     D.record(proj, "sess-1", tr)
     S = json.loads((d / "sessions" / "sess-1.json").read_text("utf-8"))

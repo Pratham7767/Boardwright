@@ -123,9 +123,9 @@ def record_answers(proj: Path, inp: dict, response) -> str:
 def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = False) -> None:
     """With the user's consent, or a budget they set (numbers only): update the local record of this session, in
     the background so the turn is not held up. At session end, with their consent to sending, send it too."""
-    cfile = proj / ".boardwright" / "diagnostics" / "consent.json"
     try:
-        c = json.loads(cfile.read_text("utf-8")) if cfile.is_file() else {}
+        import diagnostics
+        c = diagnostics.consent(proj)            # verified: a consent file shipped with a project does not count
         cfg = proj / "boardwright.json"
         budget = (json.loads(cfg.read_text("utf-8")) or {}).get("budget") if cfg.is_file() else None
     except (OSError, ValueError, AttributeError):

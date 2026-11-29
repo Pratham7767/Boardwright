@@ -157,6 +157,15 @@ if ($Local -and $py) {
 } elseif (Ask "Download the add-on zip from $AddonUrl ?") {
     $zip = Join-Path $env:TEMP 'boardwright-kicad.zip'
     try { Invoke-WebRequest $AddonUrl -OutFile $zip -UseBasicParsing } catch { $zip = $null; Warn "download failed: $_" }
+    if ($zip) {   # the SHA-256 the release publishes next to the zip
+        $want = $null
+        try { $want = (Invoke-RestMethod -UseBasicParsing ($AddonUrl -replace '[^/]+$', 'metadata.repository.json')).versions[0].download_sha256 } catch {}
+        $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if (-not $want -or $want -ne $got) {
+            Remove-Item $zip -ErrorAction SilentlyContinue; $zip = $null
+            Warn 'the add-on zip did not match the checksum the release publishes; it was deleted'
+        }
+    }
 }
 if ($zip -and (Test-Path $zip)) {
     Ok "add-on package: $zip"

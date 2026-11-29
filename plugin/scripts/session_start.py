@@ -62,7 +62,8 @@ def main() -> None:
     try:
         sys.path.insert(0, str(PLUGIN_SCRIPTS))
         import choices
-        decided = (proj / ".boardwright" / "diagnostics" / "consent.json").is_file()
+        import diagnostics
+        decided = diagnostics.consent(proj)["decided"]   # this user's own answer for this folder
         if not decided and not choices.get(proj, "diagnostics_asked"):
             out.append("Diagnostics not decided yet: at a natural pause, ask the user once with the Diagnostics "
                        "question (buttons) described in the skill. Never decide it yourself.")

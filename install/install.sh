@@ -156,6 +156,14 @@ else
   elif ask "Download the add-on zip from $ADDON_URL ?"; then
     ZIP="${TMPDIR:-/tmp}/boardwright-kicad.zip"
     curl -fsSL -o "$ZIP" "$ADDON_URL" || { ZIP=""; warn "download failed"; }
+    if [ -n "$ZIP" ]; then   # the SHA-256 the release publishes next to the zip
+      WANT=$(curl -fsSL "${ADDON_URL%/*}/metadata.repository.json" 2>/dev/null | ${PY:-python3} -c \
+        "import json,sys; print(json.load(sys.stdin)['versions'][0]['download_sha256'])" 2>/dev/null)
+      if command -v sha256sum >/dev/null; then GOT=$(sha256sum "$ZIP" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$ZIP" | cut -d' ' -f1); fi
+      if [ -z "$WANT" ] || [ "$WANT" != "$GOT" ]; then
+        rm -f "$ZIP"; ZIP=""; warn "the add-on zip did not match the checksum the release publishes; it was deleted"
+      fi
+    fi
   fi
   if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
     ok "add-on package: $ZIP"

@@ -178,10 +178,42 @@ def _read_json(p: Path, default):
         return default
 
 
+def _user_key() -> bytes:
+    """A random key kept in this user's own app-data folder (never in a project): it signs the user's consent."""
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / (
+        "Boardwright" if os.name == "nt" else "boardwright")
+    kf = base / "consent.key"
+    try:
+        k = kf.read_bytes()
+        if len(k) >= 32:
+            return k
+    except OSError:
+        pass
+    base.mkdir(parents=True, exist_ok=True)
+    k = os.urandom(32)
+    fd = os.open(kf, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(k)
+    return k
+
+
+def _sign(proj, rec: dict) -> str:
+    import hmac
+    body = json.dumps({k: rec.get(k) for k in ("on", "prompts", "since", "send")}, sort_keys=True)
+    msg = (str(Path(proj).resolve()).lower() + "\n" + body).encode("utf-8")
+    return hmac.new(_user_key(), msg, hashlib.sha256).hexdigest()
+
+
 def consent(proj) -> dict:
+    """The user's own consent for this folder. A consent file this user did not write here (shipped inside a
+    project from someone else, or copied from another folder) does not verify and counts as no answer."""
     d = _read_json(diag_dir(proj) / "consent.json", {})
+    import hmac
+    valid = bool(d) and isinstance(d.get("sig"), str) and hmac.compare_digest(d["sig"], _sign(proj, d))
+    if not valid:
+        d = {}
     return {"on": bool(d.get("on")), "prompts": bool(d.get("prompts")), "since": d.get("since") or "",
-            "typed": d.get("typed") or "", "send": bool(d.get("on") and d.get("send"))}
+            "typed": d.get("typed") or "", "send": bool(d.get("on") and d.get("send")), "decided": valid}
 
 
 def set_consent(proj, on: bool, prompts: bool, typed: str = "", since: str | None = None,
@@ -192,6 +224,7 @@ def set_consent(proj, on: bool, prompts: bool, typed: str = "", since: str | Non
     rec = {"on": bool(on), "prompts": bool(prompts),
            "since": since or datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "typed": typed or "", "send": bool(on and send)}
+    rec["sig"] = _sign(proj, rec)
     _write_json(diag_dir(proj, True) / "consent.json", rec)
     return rec
 

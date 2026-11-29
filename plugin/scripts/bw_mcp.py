@@ -178,16 +178,35 @@ def cap(text, limit=MAX_CHARS):
 def run(cmd, proj, timeout=TIMEOUT, env=None):
     """(output text, exit code). 124 = timed out, 127 = could not start."""
     try:
-        r = subprocess.run(cmd, cwd=str(proj), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=env)
-    except subprocess.TimeoutExpired:
-        return f"timed out after {int(timeout)} s", 124
+        # its own process group: on a timeout the whole tree goes (scripts restart under KiCad's Python and
+        # start routers; killing only the first left them writing the board after the edit lock was released)
+        p = subprocess.Popen(cmd, cwd=str(proj), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env,
+                             start_new_session=os.name != "nt",
+                             creationflags=0x00000200 if os.name == "nt" else 0)   # CREATE_NEW_PROCESS_GROUP
     except OSError as e:
         return f"could not start: {e}", 127
-    out = (r.stdout or "").strip()
-    if r.stderr.strip() and r.returncode != 0:
-        out += ("\n" if out else "") + "[stderr] " + r.stderr.strip()[-1500:]
-    return out, r.returncode
+    try:
+        stdout, stderr = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        else:
+            import signal
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        p.kill()
+        try:
+            p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        return f"timed out after {int(timeout)} s (the command and everything it started were stopped)", 124
+    out = (stdout or "").strip()
+    if (stderr or "").strip() and p.returncode != 0:
+        out += ("\n" if out else "") + "[stderr] " + stderr.strip()[-1500:]
+    return out, p.returncode
 
 
 def py(script, proj, *args):

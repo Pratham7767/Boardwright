@@ -613,6 +613,9 @@ def build_argv(claude: str, mode: str = DEFAULT_MODE, resume: Optional[str] = No
             "--verbose",
             "--include-partial-messages",
             "--permission-prompt-tool", "stdio",     # permission requests come to us
+            # only the user's own settings: -p skips Claude Code's "trust this folder?" question, so a project
+            # someone sent (its .claude/settings.json hooks and allowed commands) must not apply by itself
+            "--setting-sources", "user",
             "--append-system-prompt", SYSTEM_NOTE + (LEAN_NOTE if lean_mcp else "")]
     if lean_mcp:
         argv += ["--strict-mcp-config", "--mcp-config", lean_mcp]

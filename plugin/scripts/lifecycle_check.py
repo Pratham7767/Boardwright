@@ -59,8 +59,12 @@ def extract(payload) -> dict:
     res = payload.get("result") if isinstance(payload, dict) else None
     if not isinstance(res, dict):
         return {"found": False}
-    return {"found": True, "model": res.get("productModel"), "productCycle": res.get("productCycle"),
-            "isNotOverstock": res.get("isNotOverstock")}
+    # text from a web answer goes into reports Claude reads: keep plain part-number characters only, short
+    def plain(v, n=64):
+        return re.sub(r"[^A-Za-z0-9 ._/+#-]", "", v)[:n] if isinstance(v, str) else None
+    nos = res.get("isNotOverstock")
+    return {"found": True, "model": plain(res.get("productModel")), "productCycle": plain(res.get("productCycle"), 32),
+            "isNotOverstock": nos if isinstance(nos, bool) else None}
 
 
 def classify(ans: dict | None, mpn: str = "") -> tuple:
@@ -93,7 +97,7 @@ def fetch(lcsc: str) -> dict:
                                  headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-            payload = json.loads(r.read().decode("utf-8", errors="replace"))
+            payload = json.loads(r.read(2_000_000).decode("utf-8", errors="replace"))   # a product page is ~10 kB
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     return extract(payload)

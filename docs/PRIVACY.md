@@ -30,7 +30,15 @@ From Claude Code's own session files on your computer, starting from the moment 
 
 Not recorded: file contents, tool outputs, your board or schematic, or the requests Claude Code sends to Anthropic.
 
-Before anything is written, these are removed: API keys and tokens (Anthropic, OpenAI-style, GitHub, AWS), `Bearer` headers, passwords written as `password=...`, private keys, e-mail addresses, your home folder (replaced by `~`) and your user name.
+Before anything is written, these are removed: API keys and tokens (Anthropic, OpenAI-style, GitHub, AWS, Google, Slack), `Bearer` and `Basic` authorization headers, values of settings whose names say password, secret, token or key (`MYSQL_PASSWORD=...`, `"api_key": "..."`), private keys, e-mail addresses, your home folder (replaced by `~`) and your user name.
+
+**Not removed:** the words of your design. Net names, part numbers, project and folder names can appear in error messages and, if you allowed it, in your prompts. If your design is confidential, choose "without prompts" and read `report.md` before you send anything.
+
+Your answer is signed with a key kept in your own user folder (`%LOCALAPPDATA%\Boardwright\consent.key` on Windows, `~/.local/share/boardwright/consent.key` on Linux). A consent file that came inside a project someone else sent you, or that was copied from another folder, does not count: you are asked again.
+
+## Other programs Boardwright starts
+
+The routing engine runs Freerouting with its own usage reporting switched off (Freerouting sends usage data by default). The part lifecycle check sends only LCSC part numbers to LCSC, when you run it. The installers download only pinned files checked against published checksums.
 
 ## Where it is kept
 

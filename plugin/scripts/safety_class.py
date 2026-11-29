@@ -112,9 +112,20 @@ def analyse(project: Path) -> tuple:
     for d in domains:
         if d["rest"]:
             d["nets"] = set(nets) - taken
+    # On a mains board "the rest is safe" must be stated, not assumed: a rest domain without a voltage, or nets
+    # in no domain, would otherwise be rated ES1 (touchable) by default.
+    mains_board = any(d["cfg"].get("kind") == "mains" or d["cfg"].get("mains_referenced") for d in domains)
+    if mains_board:
+        for d in domains:
+            if d["rest"] and all(d["cfg"].get(k) is None for k in ("vdc", "vrms", "vpeak")):
+                problems.append(f"domain {d['name']} (the rest of the board) has no voltage: on a mains board give its "
+                                "vdc, vrms or vpeak, so it is rated from a stated value and not assumed safe")
     if not any(d["rest"] for d in domains):
         loose = sorted(set(nets) - taken)
-        if loose:
+        if loose and mains_board:
+            problems.append(f"{len(loose)} net(s) are in no domain on a mains board; add a domain with \"rest\": true "
+                            f"and its voltage: {', '.join(loose[:8])}{' ...' if len(loose) > 8 else ''}")
+        elif loose:
             notes.append(f"{len(loose)} net(s) in no domain are treated as ES1 (add a domain with \"rest\": true to "
                          f"state their voltage): {', '.join(loose[:8])}{' ...' if len(loose) > 8 else ''}")
 

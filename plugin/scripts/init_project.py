@@ -68,6 +68,17 @@ def main():
     (target / "scripts").mkdir(exist_ok=True)
     # the gate scripts and the stage graph they read; not the plugin-only tools
     plugin_only = {"init_project.py", "setup.py", "session_start.py", "selftest.py"}
+    root = target.resolve()
+    for d in (target / "scripts", target / "scripts" / "quiet_site"):
+        if d.is_symlink() or (d.exists() and root not in d.resolve().parents):
+            print(f"refused: {d} is a link or points outside the project; nothing was copied")
+            return 2
+
+    def place(src, dst):
+        """Copy src to dst as a new file: a link at dst is replaced, never written through."""
+        if dst.is_symlink():
+            dst.unlink()
+        shutil.copy2(src, dst)
     # every script and every data file the scripts read (stage graph, spacing tables, factory profiles, prices)
     for src in sorted(list(here.glob("*.py")) + list(here.glob("*.json"))):
         if src.name in plugin_only:
@@ -76,7 +87,7 @@ def main():
         if dst.exists() and dst.read_bytes() != src.read_bytes() and not update:
             print(f"kept     scripts/{src.name} (differs from the plugin version; rerun with --update-scripts to replace it)")
         else:
-            shutil.copy2(src, dst)
+            place(src, dst)
             print(f"copied   scripts/{src.name}")
     # quiet_site/sitecustomize.py: keeps KiCad's message boxes out of unattended engine runs
     (target / "scripts" / "quiet_site").mkdir(exist_ok=True)
@@ -84,7 +95,7 @@ def main():
     if qdst.exists() and qdst.read_bytes() != qsrc.read_bytes() and not update:
         print("kept     scripts/quiet_site/sitecustomize.py (differs from the plugin version; rerun with --update-scripts to replace it)")
     else:
-        shutil.copy2(qsrc, qdst)
+        place(qsrc, qdst)
         print("copied   scripts/quiet_site/sitecustomize.py")
     for d in ("reports", "datasheets", "fab"):
         (target / d).mkdir(exist_ok=True)

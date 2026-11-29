@@ -17,6 +17,16 @@ The first public release since 0.6.1: it also contains everything listed under 0
 - Two experiments, off until they measure better: a fan-out of ball and land grid parts before routing (`BOARDWRIGHT_FANOUT=1`) and a local repair that cuts only the copper a DRC error names instead of dropping the net (`BOARDWRIGHT_DRC_CUT=1`).
 - Measured and rejected: a pass budget instead of a time limit (repeatable, but no better), plane taps at the board's minimum sizes (54 open against 38 on kit-dev).
 
+**Security** (from a review of the whole code base before this release)
+- A project someone sends you can no longer run code by itself: the session-start hook runs the plugin's own scripts, a project's `scripts/*.py` runs only if it is byte-for-byte the plugin's copy (update with `init_project.py . --update-scripts`), and git hooks, fsmonitor and diff drivers shipped inside a project's history are never run.
+- Diagnostics consent is signed with a key in your own user folder: a consent file shipped inside a project does not count.
+- The KiCad chat window starts Claude Code with your own settings only, not a project folder's `.claude/settings.json`.
+- Slash commands no longer pre-approve commands that start with a wildcard; a history restore from the shell needs `/boardwright:pcb-undo`; restore writes only files inside the project.
+- The edit lock cannot be taken by two sessions at once; a timed-out tool call stops everything it started.
+- Freerouting runs with its usage reporting off. The installers check the add-on zip against the checksum the release publishes. Answers from LCSC are size-capped and cleaned.
+- On mains boards, the "rest of the board" safety domain must state its voltage.
+- Fixes from the bug review: secret redaction, report sending only on a plain "send", the dollar budget with unpriced models, creepage cross-check against the creepage figure, high-speed and impedance gates on boards with fast interfaces, EMC edge distance to the real outline, DNP parts, and several engine checks that failed open.
+
 **Documents**
 - `docs/FEATURES.md`: every implemented feature with the file behind it.
 

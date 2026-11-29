@@ -77,6 +77,13 @@ def test_domain_without_voltage():
         check("planted fault: domain with no voltage is a problem", any("no voltage" in x for x in bad), str(bad))
         good = run([{"name": "SELV", "nets": ["A"], "vdc": 5}, {"name": "rest", "rest": True}])
         check("domain with vdc and a rest domain without voltage pass", not good, str(good))
+        mains = run([{"name": "LINE", "nets": ["A"], "kind": "mains", "vrms": 230}, {"name": "rest", "rest": True}])
+        check("mains board: a rest domain without voltage is a problem",
+              any("rest of the board" in x for x in mains), str(mains))
+        mains_ok = run([{"name": "LINE", "nets": ["A"], "kind": "mains", "vrms": 230},
+                        {"name": "rest", "rest": True, "vdc": 5}])
+        check("mains board: a rest domain with its voltage has no rest problem",
+              not any("rest of the board" in x for x in mains_ok), str(mains_ok))
         # the routing engine and the router must never get a mains or hazardous net, whatever else is allowed
         import bw_edit
         from bw_project import project_files
