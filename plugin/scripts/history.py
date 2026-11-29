@@ -85,7 +85,8 @@ class Store:
     # git settings that would run a program, overridden on every call: a project folder (or a zip of one) can carry
     # its own .git or .boardwright/history.git with hooks, an fsmonitor or diff drivers
     SAFE = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "diff.external=",
-            "-c", "core.sshCommand=", "-c", "protocol.allow=never"]
+            "-c", "core.sshCommand=", "-c", "protocol.allow=never", "-c", "commit.gpgSign=false",
+            "-c", "tag.gpgSign=false", "-c", "gpg.program=", "-c", f"core.attributesFile={os.devnull}"]
     SAFE_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = true\n"
 
     def __init__(self, proj: Path):

@@ -246,6 +246,12 @@ def kill_tree(p) -> None:
     and holding the log file), then reap it."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+    else:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)         # its own session (start_new_session): the whole group
+        except OSError:
+            pass
     p.kill()
     try:
         p.wait(timeout=60)
@@ -311,7 +317,8 @@ def run_until(cmd, minutes: float, cwd: str, stop_file: Path | None = None, grac
     try:
         with open(log, "w", encoding="utf-8", errors="replace") as fh:
             try:
-                p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=e, stdout=fh, stderr=subprocess.STDOUT)
+                p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=e, stdout=fh, stderr=subprocess.STDOUT,
+                                     start_new_session=os.name != "nt")
             except OSError as exc:
                 return -1, str(exc), False, 0.0
             deadline = t0 + minutes * 60

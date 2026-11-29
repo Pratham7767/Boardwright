@@ -159,9 +159,9 @@ def main(argv: list) -> int:
         cfg = load_config(project)
         hs = cfg.get("high_speed")
         if not isinstance(hs, dict) or not hs.get("pairs"):
-            if board_is_fast(project, cfg):
+            if board_is_fast(project, cfg) and not (isinstance(hs, dict) and hs.get("none")):
                 msg = ("PROJECT.md lists fast interfaces but boardwright.json declares no high_speed.pairs: "
-                       "declare the pairs (or set Fast interfaces to none); the gate does not pass on no data.")
+                       "declare the pairs (or, if none need it, set high_speed.none to the reason in boardwright.json); the gate does not pass on no data.")
                 print("hs_rules: FAIL " + msg)
                 write_report(project, "hs-check", {"pass": False, "errors": 1, "pairs": [], "why": msg},
                              ["# High-speed pairs (hs_rules.py)", "", msg, "", "Result: FAIL"])

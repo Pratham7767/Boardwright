@@ -115,9 +115,9 @@ def main(argv: list) -> int:
         cfg = load_config(project)
         hs = cfg.get("high_speed") or {}
         targets = hs.get("impedance") or []
-        if not targets and board_is_fast(project, cfg):
+        if not targets and board_is_fast(project, cfg) and not hs.get("none"):
             msg = ("PROJECT.md lists fast interfaces but boardwright.json declares no high_speed.impedance "
-                   "targets: declare them (or set Fast interfaces to none); the gate does not pass on no data.")
+                   "targets: declare them (or, if none need it, set high_speed.none to the reason in boardwright.json); the gate does not pass on no data.")
             print("impedance_check: FAIL " + msg)
             write_report(project, "impedance", {"pass": False, "errors": 1, "rows": [], "why": msg},
                          ["# Impedance estimate (impedance_check.py)", "", msg, "", "Result: FAIL"])

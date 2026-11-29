@@ -25,6 +25,7 @@ The first public release since 0.6.1: it also contains everything listed under 0
 - The edit lock cannot be taken by two sessions at once; a timed-out tool call stops everything it started.
 - Freerouting runs with its usage reporting off. The installers check the add-on zip against the checksum the release publishes. Answers from LCSC are size-capped and cleaned.
 - On mains boards, the "rest of the board" safety domain must state its voltage.
+- After updating: diagnostics answers given before 0.8.0 are not signed, so you are asked once more; projects with older script copies are told to run `init_project.py . --update-scripts`. Stage commits run without your git hooks.
 - Fixes from the bug review: secret redaction, report sending only on a plain "send", the dollar budget with unpriced models, creepage cross-check against the creepage figure, high-speed and impedance gates on boards with fast interfaces, EMC edge distance to the real outline, DNP parts, and several engine checks that failed open.
 
 **Documents**

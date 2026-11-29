@@ -198,7 +198,7 @@ def main(argv: list) -> int:
             for ch in [ps.Outline(o)] + [ps.Hole(o, h) for h in range(ps.HoleCount(o))]:
                 pts = [(pcbnew.ToMM(ch.CPoint(i).x), pcbnew.ToMM(ch.CPoint(i).y)) for i in range(ch.PointCount())]
                 elines += [(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
-    else:
+    if not elines:
         for s in board.GetDrawings():
             if s.GetClass() == "PCB_SHAPE" and s.GetLayer() == pcbnew.Edge_Cuts:
                 a, b = s.GetStart(), s.GetEnd()

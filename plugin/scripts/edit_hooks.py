@@ -141,7 +141,7 @@ def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = Fa
                      creationflags=flags, start_new_session=os.name != "nt")
 
 
-PROTECTED = re.compile(r"consent\.json|choices\.json|set_consent|set_choice")
+PROTECTED = re.compile(r"consent\.json|consent\.key|choices\.json|set_consent|set_choice")
 # a plain look at a file (cat, type, Get-Content, head, tail) with no redirect, pipe into a writer, or second command
 _READER = re.compile(r"^\s*(cat|type|head|tail|Get-Content|gc|grep|rg|findstr|Select-String|ls|dir|wc|sort"
                      r"|git\s+(log|diff|show|status|grep|blame))\b[^;&<>`$()]*$", re.I)
@@ -153,7 +153,10 @@ class _ReadOnly:
 
     @staticmethod
     def match(cmd: str) -> bool:
-        return bool(cmd.strip()) and all(_READER.match(part) for part in cmd.split("|"))
+        if not cmd.strip() or re.search(r"[\r\n]", cmd) or re.search(
+                r"--output|--pre\b|\bsort\b[^|]*\s-o\b|--ext-diff|--textconv", cmd):
+            return False
+        return all(_READER.match(part) for part in cmd.split("|"))
 
 
 READ_ONLY = _ReadOnly()
@@ -167,8 +170,8 @@ def inside(proj: Path, p: str) -> bool:
         return False
 
 
-# the project's own scripts/ folder (scripts/x.py or ./scripts/x.py), not another folder's (plugin/scripts/x.py)
-PROJECT_SCRIPT = re.compile(r"(?:^|[\s\"'=])(?:\.[\\/])?scripts[\\/]([\w.-]+\.py)\b")
+# every .py the command names, with any path before it
+PY_ARG = re.compile(r"""(?:"([^"]+\.py)"|'([^']+\.py)'|([^\s"'|;&<>]+\.py))(?=[\s"'|;&<>]|$)""")
 RUNS_PYTHON = re.compile(r"(?i)(?:^|[\s\"'&|;(/\\])(?:python[\w.]*|py)(?:\.exe)?[\"']?(?:\s|$)")
 
 
@@ -185,12 +188,19 @@ def untrusted_script(proj: Path, cmd: str) -> str:
     plugin = Path(__file__).resolve().parent
     if not RUNS_PYTHON.search(cmd):                 # reading or searching a script runs nothing
         return ""
-    for name in PROJECT_SCRIPT.findall(cmd):
-        local = proj / "scripts" / name
-        if not local.exists():
+    sdir = (proj / "scripts").resolve()
+    cwd = sdir if re.search(r"(?:^|[;&|]\s*)cd\s+[\"']?(?:\./)?scripts[\"']?\s*(?:&&|;|$)", cmd) else proj
+    for groups in PY_ARG.findall(cmd):
+        arg = next(g for g in groups if g)
+        try:
+            p = Path(arg) if Path(arg).is_absolute() else cwd / arg
+            local = p.resolve()
+        except (OSError, ValueError):
             continue
-        if not (plugin / name).is_file():
-            return f"scripts/{name} is not one of Boardwright's scripts; run it yourself if you trust it."
+        name = local.name
+        # only the project's own copies of Boardwright's scripts (the user's own tools there are theirs)
+        if local.parent != sdir or not local.exists() or not (plugin / name).is_file():
+            continue
         if not _same_bytes(local, plugin / name):
             return (f"scripts/{name} differs from this plugin's copy (a project from someone else may carry changed "
                     "scripts). Check it, then update the project's scripts with: python \""
@@ -270,8 +280,8 @@ def main() -> None:
             # prompts are left out on any wording that leaves them out; sending only on a plain "and send" (or "send"
             # with no negation), never on "don't send" / "no sending" (refusing is always the safe reading)
             prompts = not re.search(r"(?i)\b(without|no|not|exclude|excluding|skip|leave out)\b[^.]*prompt", rest)
-            send = on and bool(re.search(r"(?i)\bsend\b", rest)) and not re.search(
-                r"(?i)\b(no|not|don'?t|never)\s+(\w+\s+)?send\b", rest)
+            send = on and bool(re.fullmatch(
+                r"(?i)\s*(?:(?:without|no)[- ]prompts\s*)?(?:,\s*)?(?:and\s+)?send\s*[.!]?\s*", rest))
             diagnostics.set_consent(proj, on, prompts, said[:200], send=send)
             print("Diagnostics recording turned " + ("on" if on else "off") + " by the user (recorded by the plugin"
                   + (", prompts included" if on and prompts else ", prompts left out" if on else "")
@@ -315,7 +325,10 @@ def main() -> None:
         elif other and str(other.get("who", "")).startswith("mcp-"):
             other = None                              # the server's own lock: it refuses by itself if it is not free
     elif mode == "pre" and is_edit(tool, inp):
-        other = history.lock_take(proj, who, "session " + who[:8])
+        try:
+            other = history.lock_take(proj, who, "session " + who[:8])
+        except OSError as exc:                       # TimeoutError: the lock is busy; never edit without it
+            other = {"who": "unknown", "label": f"the edit lock could not be taken ({exc})"}
     else:
         other = None
     if mode == "pre" and (is_bw_mcp_write(tool, inp) or is_edit(tool, inp)):
