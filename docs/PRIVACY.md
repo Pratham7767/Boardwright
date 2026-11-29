@@ -1,8 +1,8 @@
 # Privacy and diagnostics
 
-Boardwright sends nothing anywhere by itself. It has no server and no usage counting.
+Boardwright sends nothing anywhere unless you type that it may. It counts token use only for a budget you set, on your computer.
 
-There is one optional feature that keeps a record of how your work goes, so you can send a report back if you want to help improve Boardwright. It is **off** until you turn it on.
+There is one optional feature that keeps a record of how your work goes, so you can send a report back if you want to help improve Boardwright. It is **off** until you turn it on. Sending that report automatically is a second choice, also off until you type it.
 
 ## Turning it on and off
 
@@ -12,6 +12,7 @@ Once per project, Claude asks with three buttons: **Yes, record everything**, **
 |---|---|
 | `/boardwright:pcb-diagnostics on` | Recording starts now, prompts included |
 | `/boardwright:pcb-diagnostics on without prompts` | Recording starts now; your prompts are counted, but their words are not kept |
+| `/boardwright:pcb-diagnostics on and send` (or `on without prompts and send`) | Recording starts, and the report is also sent to the maintainer at most once a day (see "Automatic sending") |
 | `/boardwright:pcb-diagnostics off` | Recording stops. What was recorded stays until you delete it |
 | `/boardwright:pcb-diagnostics delete` | Removes everything recorded (asks first) |
 | `/boardwright:pcb-diagnostics status` | Shows what is recorded and how much |
@@ -45,6 +46,18 @@ In your project folder, in `.boardwright/diagnostics/`. That folder has a `.giti
    - by e-mail, if the maintainer has set an address in `plugin/scripts/diagnostics.json` (the export command prints it). Attach the zip yourself.
 
 Claude never sends, uploads or attaches the report for you.
+
+## Automatic sending (only if you typed "send")
+
+If you typed `/boardwright:pcb-diagnostics on and send`, then when a Claude Code session ends the plugin sends one report, at most once a day, to the address in the plugin's `diagnostics.json` (`endpoint`, https only). If that address is empty, as it is until the maintainer sets one up, nothing is sent and the plugin tells you to export by hand.
+
+What is sent: the same `report.json` as above (models, token use and cost, tool names and errors, failed checks, the stage reached), without your prompt text unless you also allowed prompts; the Boardwright, operating-system and KiCad versions; your token budget; and the routing engine's last result (connections open before and after, time, which routers ran). Not sent: files, boards, schematics, part lists or anything else from your project folder.
+
+To stop sending: `/boardwright:pcb-diagnostics on` (without "send") or `off`. `/boardwright:pcb-diagnostics status` shows whether sending is on.
+
+## Token budget
+
+If you put `"budget": {"tokens": N}` or `"budget": {"usd": X}` in `boardwright.json`, the plugin counts the tokens this project uses so it can warn you and stop Claude at the limit. With diagnostics off, only the numbers are kept (in `.boardwright/diagnostics/sessions/`): no prompts, tool names or errors. Nothing about the budget is sent unless sending is on.
 
 ## What we do with it
 
