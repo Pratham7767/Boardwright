@@ -62,6 +62,8 @@ import pcbnew
 b = pcbnew.LoadBoard(sys.argv[1])
 print("COUNT", b.GetConnectivity().GetUnconnectedCount(True))
 '''
+# the helper scripts run under KiCad's Python: point them at this checkout's scripts, wherever it is
+STRIP, COUNT = (t.replace(r"E:\PCB\boardwright\plugin\scripts", str(SCRIPTS)) for t in (STRIP, COUNT))
 
 
 def kicad_python():
@@ -224,9 +226,12 @@ def one_run(kind: str, src: Path, work: Path, kpy, minutes, cap_min, info_cache:
                                "unconnected_after_stage": int(m.group(2)) if m else None,
                                "new_errors_in_stage": (re.search(r"(\d+) new error", " ".join(s.get("drc_lines", [])[:1])) or [None, None])[1],
                                "nets_routed": len(s.get("routed_nets", [])), "why": (s.get("why") or s.get("error") or "")[:240]}
-    res["krt_nets"] = res["stages"].get("krt", {}).get("nets_routed", 0) if res["stages"].get("krt", {}).get("accepted") else 0
-    res["freerouting_nets"] = res["stages"].get("freerouting", {}).get("nets_routed", 0) if \
-        res["stages"].get("freerouting", {}).get("accepted") else 0
+    # stage names carry the variant ("freerouting-first: krt2"): count by the router part
+    def routed_by(prefix):
+        return sum(v["nets_routed"] for k, v in res["stages"].items()
+                   if v.get("accepted") and k.split(": ")[-1].startswith(prefix))
+    res["krt_nets"] = routed_by("krt")
+    res["freerouting_nets"] = routed_by("freerouting")
     res["engine_seconds"] = data.get("seconds")
     res["engine_result"] = data.get("result")
     return res
