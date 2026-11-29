@@ -73,7 +73,7 @@ SYSTEM_NOTE = (
     "the working directory is the folder of the KiCad project that is open. "
     "The user sees your text, one line per tool call, and Allow/Deny buttons for "
     "permission requests. Keep answers short and plain; the user may be new to PCB "
-    "design. Never order, upload or publish anything. This folder's own Claude settings are not loaded: "
+    "design. Never order, upload or publish anything. This folder's own Claude settings are skipped: "
     "start by reading its CLAUDE.md and PROJECT.md if they exist, and follow them."
 )
 
