@@ -1,0 +1,72 @@
+{
+ "date": "2026-11-30",
+ "kicad_python": "E:\\KiCAD\\bin\\python.exe",
+ "minutes_per_stage": 15.0,
+ "cap_min": 500.0,
+ "boards": [
+  {
+   "name": "jetson-agx-thor-baseboard",
+   "default": {
+    "connections_before": 2946,
+    "drc_unconnected_before": 499,
+    "drc_list_capped": true,
+    "errors_before": 3,
+    "copper_items_before": 0,
+    "exit": 1,
+    "wall_s": 6752.9,
+    "skipped": false,
+    "output_tail": "SB Hub/USBSS_TX_N: fast net, route it by hand or pass --allow-fast (net class 85Ohm-diff_USB_SS)\nleft out /USB Hub/USBSS_TX_P: fast net, route it by hand or pass --allow-fast (net class 85Ohm-diff_USB_SS)\nleft out /USB Hub/VBUS_MON_UP: fast net, route it by hand or pass --allow-fast (net class 85Ohm-diff_USB_SS)\nkrt-fanout J18: ACCEPTED in 94.8 s; routed 0 net(s); kept 80 net(s); dropped 1 that failed a check (see dropped): /Expansion connector/+V_{ADJ}\nkrt-planes: ACCEPTED in 344.8 s; routed 2 net(s)\nfreerouting: ACCEPTED in 1932.0 s; routed 11 net(s)\nfreerouting: ACCEPTED in 1939.5 s; routed 13 net(s); kept 567 net(s); dropped 1 that failed a check (see dropped): /USB Debug, PD/USBC0_VBUS\nfreerouting: ACCEPTED in 1986.0 s; routed 10 net(s)\ndrc: 0 new error(s), 0 fixed, 3 unchanged; open connections 2946 -> 1370\ntime 6752.1 s\nLeftovers for Claude: 1370 connection(s) on 838 net(s)\n  +12V: 6 connection(s) open\n  +1V8: 9 connection(s) open\n  +20V: 1 connection(s) open\n  +3V3_AON: 30 connection(s) open\n  +5V: 1 connection(s) open\n  /CSI/CAM0.CSI2_CLK+: 1 connection(s) open\n  /CSI/CAM0.CSI2_CLK-: 1 connection(s) open\n  /CSI/CAM0.CSI2_D0+: 1 connection(s) open\n  /CSI/CAM0.CSI2_D0-: 1 connection(s) open\n  /CSI/CAM0.CSI2_D1+: 1 connection(s) open\n  /CSI/CAM0.CSI2_D1-: 1 connection(s) open\n  /CSI/CAM0.CSI3_D0+: 1 connection(s) open\n  ... 826 more in reports/engine.md\nHandle them with bw_edit.py ({\"route\": [net]} or {\"add\": ...}); protected nets (hazardous, fast) by hand, then check.\n",
+    "drc_unconnected_after": 499,
+    "copper_items_after": 9103,
+    "connections_after": 1370,
+    "completion": 0.535,
+    "new_drc_errors": 0,
+    "errors_after": 3,
+    "nets_open_before": 1,
+    "chosen_nets": 571,
+    "connections_allowed": 499,
+    "connections_allowed_after": 331,
+    "completion_allowed": null,
+    "left_out_by_reason": {
+     "fast net, route it by hand or pass --allow-fast": 301
+    },
+    "left_out_connections": 0,
+    "stages": {
+     "krt-fanout J18": {
+      "seconds": 94.8,
+      "accepted": true,
+      "unconnected_after_stage": 499,
+      "new_errors_in_stage": "0",
+      "nets_routed": 0,
+      "why": "kept 80 net(s); dropped 1 that failed a check (see dropped): /Expansion connector/+V_{ADJ}"
+     },
+     "krt-planes": {
+      "seconds": 344.8,
+      "accepted": true,
+      "unconnected_after_stage": 499,
+      "new_errors_in_stage": "0",
+      "nets_routed": 2,
+      "why": ""
+     },
+     "freerouting": {
+      "seconds": 1986.0,
+      "accepted": true,
+      "unconnected_after_stage": 499,
+      "new_errors_in_stage": "0",
+      "nets_routed": 10,
+      "why": ""
+     }
+    },
+    "krt_nets": 0,
+    "freerouting_nets": 10,
+    "engine_seconds": 6722.0,
+    "engine_result": "routed 36 of 571 chosen net(s) (krt 2, freerouting 34); open connections 2946 -> 1370"
+   },
+   "removed": 25386,
+   "copper_layers": 10,
+   "footprints": 1125,
+   "nets": 1387,
+   "zones": 125
+  }
+ ]
+}

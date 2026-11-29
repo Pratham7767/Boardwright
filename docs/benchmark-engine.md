@@ -8,6 +8,19 @@ Each demo folder is copied to a work directory (the KiCad install is never touch
 
 Completion is `1 - connections after / connections before`, over all connections. "Allowed" completion counts only the connections on nets the engine was permitted to route (it skips hazardous nets, and fast nets unless `--allow-fast`). "New errors" is the number of DRC errors not present on the stripped board.
 
+## Round 16-17: local DRC repair and fan-out of grid parts (0.8.0, both off by default)
+
+**Local DRC repair** (`BOARDWRIGHT_DRC_CUT=1`): a net whose new copper DRC names loses only the named tracks and vias and what they leave dangling, instead of all its new copper. kit-dev: 44 open with it, 39 without (it never had to cut there); not switched on.
+
+**Fan-out of ball and land grid parts** (`BOARDWRIGHT_FANOUT=1`, KiCadRoutingTools `bga_fanout.py`, strict): each pair at the same time, `--minutes 15`, 0 new DRC errors in every run.
+
+| Board | Without | With fan-out |
+|---|---|---|
+| royalblue54L_feather (U1, a 10x10 LGA module) | 66 | **56** |
+| jetson-agx-thor-baseboard (J18, a 560-pin grid connector) | **1180** | 1370 |
+
+The fan-out itself is accepted on both (10 s and 95 s) and adds no DRC error, but jetson's result swings 1085-1373 with Freerouting's rounds, so one pair each does not settle it: it stays off. Final check with the release code: pic_programmer 86 -> 0, stickhub 128 -> 4 open, 0 new DRC errors, Freerouting running with its usage reporting off.
+
 ## Full run on Freerouting 2.6.0 (0.7.0, default runs)
 
 All seven boards, `--minutes 15`, in two streams (jetson; the six others one after another). 0 new DRC errors on every board. Open connections after, against the full run after round 12:

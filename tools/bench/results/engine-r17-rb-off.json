@@ -1,0 +1,72 @@
+{
+ "date": "2026-11-29",
+ "kicad_python": "E:\\KiCAD\\bin\\python.exe",
+ "minutes_per_stage": 15.0,
+ "cap_min": 120.0,
+ "boards": [
+  {
+   "name": "royalblue54L_feather",
+   "default": {
+    "connections_before": 142,
+    "drc_unconnected_before": 142,
+    "drc_list_capped": false,
+    "errors_before": 51,
+    "copper_items_before": 15,
+    "exit": 1,
+    "wall_s": 2287.1,
+    "skipped": false,
+    "output_tail": "5 that failed a check (see dropped): GND, /Connectors/UART.RX, /nPM1300/NPM1300.SDA, /Debugger/SWD_TRG.~{RESET}, /Connectors/A\ndrc: 0 new error(s), 0 fixed, 51 unchanged; open connections 142 -> 62\ntime 2286.4 s\nLeftovers for Claude: 62 connection(s) on 39 net(s)\n  /Connectors/ANALOG.A1: Via [/Connectors/ANALOG.A1] at 162.62,105.43 -> PTH pad 6 of J1 at 145.77,116.41\n  /Connectors/ANALOG.A2: U1.F9 -> PTH pad 7 of J1 at 148.31,116.41\n  /Connectors/ANALOG.A3: Track [/Connectors/ANALOG.A3] at 161.061,106.146 -> PTH pad 8 of J1 at 150.85,116.41\n  /Connectors/ANALOG.A4: Track [/Connectors/ANALOG.A4] at 166.2,101.8 -> PTH pad 9 of J1 at 153.39,116.41\n  /Connectors/ANALOG.A5: Track [/Connectors/ANALOG.A5] at 165.9962,104.1092 -> PTH pad 10 of J1 at 155.93,116.41\n  /Connectors/DIG.D10: Track [/Connectors/DIG.D10] at 164.42,109.03 -> PTH pad 7 of J2 at 158.47,94.82\n  /Connectors/DIG.D11: SW2.1 -> U1.J4\n  /Connectors/DIG.D9: PTH pad 8 of J2 at 161.01,94.82 -> Track [/Connectors/DIG.D9] at 165.32,109.03\n  /Connectors/I2C.SDA: Track [/Connectors/I2C.SDA] at 167.025,105.725 -> R3.2\n  /Connectors/SPI.MOSI: U1.J8 -> Track [/Connectors/SPI.MOSI] at 160.95,108.95\n  /Connectors/SPI.SCK: Track [/Connectors/SPI.SCK] at 159.25,108.05 -> U1.J9\n  /Connectors/UART.TX: PTH pad 15 of J1 at 168.63,116.41 -> Track [/Connectors/UART.TX] at 168.02,101.83\n  ... 54 more in reports/engine.md\nHandle them with bw_edit.py ({\"route\": [net]} or {\"add\": ...}); protected nets (hazardous, fast) by hand, then check.\n",
+    "drc_unconnected_after": 66,
+    "copper_items_after": 1026,
+    "connections_after": 66,
+    "completion": 0.5352,
+    "new_drc_errors": 0,
+    "errors_after": 51,
+    "nets_open_before": 67,
+    "chosen_nets": 65,
+    "connections_allowed": 132,
+    "connections_allowed_after": 56,
+    "completion_allowed": 0.5758,
+    "left_out_by_reason": {
+     "fast net, route it by hand or pass --allow-fast": 2
+    },
+    "left_out_connections": 8,
+    "stages": {
+     "planned-krt-first: krt": {
+      "seconds": 1014.1,
+      "accepted": true,
+      "unconnected_after_stage": 83,
+      "new_errors_in_stage": "0",
+      "nets_routed": 28,
+      "why": "kept 64 net(s); dropped 1 that failed a check (see dropped): GND"
+     },
+     "planned-krt-first: freerouting": {
+      "seconds": 479.4,
+      "accepted": true,
+      "unconnected_after_stage": 66,
+      "new_errors_in_stage": "0",
+      "nets_routed": 0,
+      "why": ""
+     },
+     "planned-krt-first: krt2": {
+      "seconds": 459.6,
+      "accepted": true,
+      "unconnected_after_stage": 66,
+      "new_errors_in_stage": "0",
+      "nets_routed": 0,
+      "why": "kept 40 net(s); dropped 5 that failed a check (see dropped): GND, /Connectors/UART.RX, /nPM1300/NPM1300.SDA, /Debugger/SWD_TRG.~{RESET}, /Connectors/ANALOG.A4"
+     }
+    },
+    "krt_nets": 0,
+    "freerouting_nets": 0,
+    "engine_seconds": 2282.1,
+    "engine_result": "routed 28 of 65 chosen net(s) (krt 28, freerouting 0); open connections 142 -> 62"
+   },
+   "removed": 1126,
+   "copper_layers": 8,
+   "footprints": 71,
+   "nets": 95,
+   "zones": 267
+  }
+ ]
+}
