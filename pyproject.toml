@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "boardwright"
+version = "0.8.0"
+description = "Idea-to-fab-files PCB design in KiCad: an MCP server with gated pipeline checks, safe board edits and a DRC-checked routing engine."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Prathware" }]
+keywords = ["kicad", "pcb", "mcp", "electronics", "eda"]
+dependencies = []          # the server uses the standard library only; KiCad brings its own Python
+
+[project.urls]
+Homepage = "https://github.com/Pratham7767/Boardwright"
+
+[project.scripts]
+boardwright-mcp = "boardwright.cli:mcp"
+boardwright = "boardwright.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/boardwright"]
+exclude = ["**/__pycache__", "**/tests"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"plugin" = "boardwright/plugin"
+
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "plugin", "README.md", "LICENSE", "THIRD_PARTY.md", "pyproject.toml"]
+exclude = ["**/__pycache__"]
