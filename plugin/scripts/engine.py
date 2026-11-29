@@ -661,7 +661,9 @@ def freerouting_stage(tools: dict, kpy: str, base: Path, work: Path, minutes: fl
            f"--router.autorouter.item_order_seed={seed}", "--router.max_threads=1",
            # no fan-out pass before routing: on jetson it spent 200 s to fan out 4 of 4683 pins, and on video
            # routing without it left fewer open (164 against 217, 324 against 494; round 10)
-           "--router.fanout.enabled=false"]
+           "--router.fanout.enabled=false",
+           # no usage or diagnostic data sent to Freerouting's servers (its default is to send)
+           "--usage_and_diagnostic_data.disable_analytics=true"]
     cmd += os.environ.get("BOARDWRIGHT_FREEROUTING_ARGS", "").split()    # extra settings, for experiments
     # KiCad's DSN export carries no copper-to-edge clearance; Freerouting then uses its own default (250 um),
     # which it lowers to the smallest pad-to-edge gap on the board (down to 0). So the board's own values go
@@ -681,7 +683,8 @@ def freerouting_stage(tools: dict, kpy: str, base: Path, work: Path, minutes: fl
         cmd.append("--router.neck_width_um=10000")
     # past its limit Freerouting finishes the connection it is on and then writes the session: on jetson that took
     # more than 5 minutes once and the round was lost (round 15), so the hang guard allows 10
-    rc, out, timed_out, _s = sh(cmd, timeout=secs + 600, cwd=str(work))
+    rc, out, timed_out, _s = sh(cmd, timeout=secs + 600, cwd=str(work),
+                                env={"FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS": "true"})
     res["seconds"] = round(time.time() - t0, 1)
     res["edge_rule_applied"] = "copper-to-edge clearance override" in out.lower() or None
     if timed_out:

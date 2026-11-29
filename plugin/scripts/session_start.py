@@ -54,7 +54,9 @@ def main() -> None:
                    if f.name not in ("session_start.py", "setup.py", "selftest.py", "init_project.py")
                    and (local / f.name).is_file() and digest(local / f.name) != digest(f))
     out = ["boardwright session start (from the plugin's hook; you need not run status.py or plan.py again now):"]
-    out += run(local / "status.py", proj) + [""] + run(local / "plan.py", proj)
+    # the plugin's own copies, never the project folder's: a project someone sends you could carry changed
+    # scripts, and this hook runs without asking
+    out += run(PLUGIN_SCRIPTS / "status.py", proj) + [""] + run(PLUGIN_SCRIPTS / "plan.py", proj)
     if len(out) > MAX_LINES:
         out = out[:MAX_LINES] + [f"... ({len(out) - MAX_LINES} more lines: python scripts/plan.py .)"]
     try:

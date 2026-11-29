@@ -170,10 +170,26 @@ def test_migration(tmp):
     check("migration: restore from migrated step", rc == 0 and (p / "m.kicad_pro").read_bytes() == b"old\n", out)
 
 
+def test_lock_race(p: Path) -> None:
+    """Twelve processes take the edit lock at the same moment: exactly one may get it."""
+    (p / "PROJECT.md").write_text("x", "utf-8")
+    code = ("import sys, time\nsys.path.insert(0, sys.argv[3])\nimport history\nfrom pathlib import Path\n"
+            "t = float(sys.argv[2])\nwhile time.time() < t: pass\n"
+            "print('WON' if history.lock_take(Path(sys.argv[4]), sys.argv[1]) is None else 'lost')")
+    import time
+    t = time.time() + 2
+    ps = [subprocess.Popen([sys.executable, "-c", code, f"w{i}", str(t), str(SCRIPT.parent), str(p)],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(12)]
+    outs = [x.communicate()[0].strip() for x in ps]
+    check("edit lock: exactly one of 12 simultaneous takers wins", outs.count("WON") == 1, str(outs))
+    left = sorted(x.name for x in (p / ".boardwright").iterdir() if x.suffix in (".tmp", ".mutex"))
+    check("edit lock: no mutex or temp file left behind", not left, str(left))
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="bw-history-"))
     try:
-        for t in (test_basics, test_two_projects, test_concurrent, test_non_ascii, test_migration):
+        for t in (test_basics, test_two_projects, test_concurrent, test_non_ascii, test_migration, test_lock_race):
             sub = tmp / t.__name__
             sub.mkdir()
             try:

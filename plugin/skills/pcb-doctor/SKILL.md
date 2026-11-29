@@ -3,7 +3,7 @@ name: pcb-doctor
 description: Check that KiCad, the live link and the helper tools are set up for the PCB pipeline
 model: haiku
 disable-model-invocation: true
-allowed-tools: Bash(python *scripts/doctor.py*), Bash(python3 *scripts/doctor.py*), PowerShell(python *scripts/doctor.py*)
+allowed-tools: Bash(python3 *scripts/doctor.py*)
 ---
 
 Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.py" .` and show its table.

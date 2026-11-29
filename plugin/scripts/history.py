@@ -82,6 +82,12 @@ def design_files(proj: Path) -> list:
 class Store:
     """Where the steps live: the project's git repository, or a private one in .boardwright/."""
 
+    # git settings that would run a program, overridden on every call: a project folder (or a zip of one) can carry
+    # its own .git or .boardwright/history.git with hooks, an fsmonitor or diff drivers
+    SAFE = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "diff.external=",
+            "-c", "core.sshCommand=", "-c", "protocol.allow=never"]
+    SAFE_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = true\n"
+
     def __init__(self, proj: Path):
         # One spelling of every path: Windows may hand us a short name (RUNNER~1) for a folder whose
         # files resolve to the long name, and relative_to() would then say the file is not inside it.
@@ -98,7 +104,14 @@ class Store:
             self.private = True
             if not (self.gitdir / "HEAD").is_file():
                 own_dir(proj)
-                subprocess.run(["git", "init", "-q", "--bare", str(self.gitdir)], check=True)
+                subprocess.run(["git", *self.SAFE, "init", "-q", "--bare", str(self.gitdir)], check=True)
+            # Boardwright's own store: only the settings it wrote (a shipped copy may carry others)
+            cfg = self.gitdir / "config"
+            try:
+                if cfg.read_text("utf-8", errors="replace") != self.SAFE_CONFIG:
+                    cfg.write_text(self.SAFE_CONFIG, "utf-8")
+            except OSError:
+                pass
         try:
             rel = self.proj.relative_to(self.top).as_posix()
         except ValueError:
@@ -121,7 +134,7 @@ class Store:
         if index:
             env["GIT_INDEX_FILE"] = str(index)
         for attempt in range(6):
-            r = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+            r = subprocess.run(["git", *self.SAFE, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
                                 "-c", "core.quotepath=false", *args],
                                cwd=str(self.top), env=env, capture_output=True, input=stdin,
                                **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
@@ -268,10 +281,10 @@ def cmd_diff(store: Store, args):
         die("usage: diff A [B]")
     a = step_commit(store, args[0])
     if len(args) > 1:
-        out = store.git("diff", "--stat=120", a, step_commit(store, args[1]))
+        out = store.git("diff", "--no-ext-diff", "--no-textconv", "--stat=120", a, step_commit(store, args[1]))
     else:
         store.snap("diff check")  # compare with the files as they are now
-        out = store.git("diff", "--stat=120", a, store.head())
+        out = store.git("diff", "--no-ext-diff", "--no-textconv", "--stat=120", a, store.head())
     print(out or "no difference")
     return 0
 
@@ -282,8 +295,19 @@ def cmd_restore(store: Store, args):
     c = step_commit(store, args[0])
     listing = store.git("-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", c, binary=True)
     # only files that belong to this project (older shared history may hold other projects' files)
-    rels = [r for r in (b.decode("utf-8", "replace") for b in listing.split(b"\0") if b)
-            if r.startswith(store.prefix) and ".." not in r.split("/")]
+    root = store.proj.resolve()
+
+    def safe(r: str) -> bool:
+        parts = r.split("/")
+        if not r.startswith(store.prefix) or ".." in parts or any(p.lower() in (".git", ".boardwright") for p in parts):
+            return False
+        t = store.top / r
+        try:
+            t.resolve().relative_to(root)
+        except ValueError:
+            return False
+        return not any(q.is_symlink() for q in [t, *t.parents] if q != root and root in q.parents)
+    rels = [r for r in (b.decode("utf-8", "replace") for b in listing.split(b"\0") if b) if safe(r)]
     open_ = kicad_has_open(store, rels)
     if open_ and "--force" not in args:
         print("KiCad has these open: " + ", ".join(open_) + ". Close them in KiCad first (or add --force and "
@@ -318,10 +342,11 @@ def cmd_stage_commit(store: Store, args):
     if reports.is_dir():
         paths.append(store.rel(reports))
     env = dict(os.environ)
-    r = subprocess.run(["git", "-C", str(store.top), "add", "--", *paths], capture_output=True, text=True, env=env)
+    r = subprocess.run(["git", *Store.SAFE, "-C", str(store.top), "add", "--", *paths], capture_output=True, text=True,
+                       env=env)
     if r.returncode:
         die("git add failed: " + r.stderr.strip())
-    r = subprocess.run(["git", "-C", str(store.top), "commit", "-q", "-m", msg, "--only", "--", *paths],
+    r = subprocess.run(["git", *Store.SAFE, "-C", str(store.top), "commit", "-q", "-m", msg, "--only", "--", *paths],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     out = (r.stdout + r.stderr).strip()
     if r.returncode and "nothing to commit" in out + r.stdout:
@@ -350,27 +375,59 @@ def lock_read(proj: Path) -> dict | None:
     return d
 
 
+class _Mutex:
+    """Guards the read-check-write of the edit lock, so two sessions that both find it free cannot both take
+    it: exclusive creation of a small file is atomic on Windows and POSIX. A mutex older than 10 s belongs to a
+    process that died mid-step and is cleared."""
+
+    def __init__(self, proj: Path):
+        own_dir(proj)
+        self.p = lock_path(proj).with_suffix(".mutex")
+
+    def __enter__(self):
+        end = time.time() + 10
+        while True:
+            try:
+                os.close(os.open(self.p, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except (FileExistsError, PermissionError):     # Windows: PermissionError while it is being deleted
+                try:
+                    if time.time() - self.p.stat().st_mtime > 10:
+                        self.p.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.time() > end:
+                    raise TimeoutError("the edit lock is busy; try again")
+                time.sleep(0.02)
+
+    def __exit__(self, *exc):
+        self.p.unlink(missing_ok=True)
+        return False
+
+
 def lock_take(proj: Path, who: str, label: str = "") -> dict | None:
     """Take or refresh the lock for WHO. Returns the other holder's record when someone else holds it."""
-    d = lock_read(proj)
-    if d and d.get("who") != who:
-        return d
-    p = lock_path(proj)
-    own_dir(proj)
-    rec = {"who": who, "label": label or (d or {}).get("label", ""), "since": (d or {}).get("since", time.time()),
-           "at": time.time()}
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(rec), "utf-8")
-    os.replace(tmp, p)
-    return None
+    with _Mutex(proj):
+        d = lock_read(proj)
+        if d and d.get("who") != who:
+            return d
+        p = lock_path(proj)
+        rec = {"who": who, "label": label or (d or {}).get("label", ""), "since": (d or {}).get("since", time.time()),
+               "at": time.time()}
+        tmp = p.with_suffix(f".{os.getpid()}.tmp")        # one per process: takers no longer share a temp file
+        tmp.write_text(json.dumps(rec), "utf-8")
+        os.replace(tmp, p)
+        return None
 
 
 def lock_release(proj: Path, who: str) -> bool:
-    d = lock_read(proj)
-    if d and d.get("who") == who:
-        lock_path(proj).unlink(missing_ok=True)
-        return True
-    return False
+    with _Mutex(proj):
+        d = lock_read(proj)
+        if d and d.get("who") == who:
+            lock_path(proj).unlink(missing_ok=True)
+            return True
+        return False
 
 
 def describe(d: dict) -> str:

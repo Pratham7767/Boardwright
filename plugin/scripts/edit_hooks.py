@@ -143,7 +143,20 @@ def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = Fa
 
 PROTECTED = re.compile(r"consent\.json|choices\.json|set_consent|set_choice")
 # a plain look at a file (cat, type, Get-Content, head, tail) with no redirect, pipe into a writer, or second command
-READ_ONLY = re.compile(r"^\s*(cat|type|head|tail|Get-Content|gc)\s+[^|;&<>`$()]*$", re.I)
+_READER = re.compile(r"^\s*(cat|type|head|tail|Get-Content|gc|grep|rg|findstr|Select-String|ls|dir|wc|sort"
+                     r"|git\s+(log|diff|show|status|grep|blame))\b[^;&<>`$()]*$", re.I)
+
+
+class _ReadOnly:
+    """A look at files: every part of a pipeline is a reader (cat, grep, ls, git log ...), with no redirect, no
+    second command (; &&), no command substitution. Mentioning consent.json or set_choice in a search is fine."""
+
+    @staticmethod
+    def match(cmd: str) -> bool:
+        return bool(cmd.strip()) and all(_READER.match(part) for part in cmd.split("|"))
+
+
+READ_ONLY = _ReadOnly()
 
 
 def inside(proj: Path, p: str) -> bool:
@@ -154,8 +167,47 @@ def inside(proj: Path, p: str) -> bool:
         return False
 
 
+# the project's own scripts/ folder (scripts/x.py or ./scripts/x.py), not another folder's (plugin/scripts/x.py)
+PROJECT_SCRIPT = re.compile(r"(?:^|[\s\"'=])(?:\.[\\/])?scripts[\\/]([\w.-]+\.py)\b")
+RUNS_PYTHON = re.compile(r"(?i)(?:^|[\s\"'&|;(/\\])(?:python[\w.]*|py)(?:\.exe)?[\"']?(?:\s|$)")
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    try:
+        return a.read_bytes().replace(b"\r\n", b"\n") == b.read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return False
+
+
+def untrusted_script(proj: Path, cmd: str) -> str:
+    """A command that runs a script from the project's scripts/ folder that is not byte-for-byte the plugin's
+    copy: a project someone sent you could carry changed scripts, and the skills pre-approve these commands."""
+    plugin = Path(__file__).resolve().parent
+    if not RUNS_PYTHON.search(cmd):                 # reading or searching a script runs nothing
+        return ""
+    for name in PROJECT_SCRIPT.findall(cmd):
+        local = proj / "scripts" / name
+        if not local.exists():
+            continue
+        if not (plugin / name).is_file():
+            return f"scripts/{name} is not one of Boardwright's scripts; run it yourself if you trust it."
+        if not _same_bytes(local, plugin / name):
+            return (f"scripts/{name} differs from this plugin's copy (a project from someone else may carry changed "
+                    "scripts). Check it, then update the project's scripts with: python \""
+                    + str(plugin / "init_project.py") + "\" . --update-scripts")
+    return ""
+
+
 def plan_guard(proj: Path, tool: str, inp: dict) -> str:
     """Why a tool must not run under the routing plan or diagnostics consent rules, or ''."""
+    if tool in ("Bash", "PowerShell"):
+        cmd = str(inp.get("command", ""))
+        why = untrusted_script(proj, cmd)
+        if why:
+            return why
+        if re.search(r"history\.py\b[^|;&]*\brestore\b", cmd) and \
+                float(choices.get(proj, "undo_until", 0) or 0) < __import__("time").time():
+            return "restoring a history step is the user's: they type /boardwright:pcb-undo."
     if tool == "AskUserQuestion" and inp.get("answers") and any(
             str(q.get("header", "")) in choices.QUESTIONS for q in inp.get("questions") or []):
         return "these questions are the user's to answer: ask them without filling in answers."
@@ -233,6 +285,11 @@ def main() -> None:
                 print(warn)
         except Exception:
             pass
+        if re.match(r"^/(?:boardwright:)?pcb-undo\b", said):
+            # the user asked to undo: a restore from the shell is allowed for the next 30 minutes
+            import time
+            choices.set_choice(proj, "undo_until", time.time() + 1800, "typed: " + said[:100])
+            return
         m = re.match(r"^/(?:boardwright:)?pcb-plan\s+(.*)$", said, re.S)
         if m:
             words = m.group(1).split()
