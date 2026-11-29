@@ -410,6 +410,48 @@ def planes_stage(tools: dict, kpy: str, base: Path, work: Path, nets: list, minu
     return res
 
 
+def fanout_stage(tools: dict, kpy: str, base: Path, work: Path, ref: str, nets: list, pours: list, minutes: float,
+                 proj: Path, layout: dict | None = None) -> dict:
+    """KiCadRoutingTools' fan-out of one ball or land grid part (a BGA, an LGA module, a grid connector): every
+    ball of `nets` gets a short escape and a via to a layer the routers can reach, so they no longer start boxed in
+    ("8/8 neighbors blocked" under jetson's connector). Balls of the pour nets get a via for their plane (its
+    plane drop). Same strict mode and the board's own sizes as the router; plane layers closed to tracks."""
+    src, raw, d = stage_dir(proj, work, base, f"fanout-{ref}", kpy)
+    router = Path(tools["krt"]) / "py_router"
+    r = board_rules(kpy, base)
+    w, via, drill = (r.get("width_um") or 0) / 1000, (r.get("via_um") or 0) / 1000, (r.get("drill_um") or 0) / 1000
+    try:                                         # one width for the run: the largest any of its nets needs
+        sz = json.loads(Path(SIZES["file"]).read_text("utf-8"))["sizes"] if SIZES["file"] else {}
+    except (OSError, ValueError, KeyError):
+        sz = {}
+    for n in nets:
+        for vals in (sz.get(n) or {}).values():
+            w, via, drill = max(w, vals[0]), max(via, vals[1]), max(drill, vals[2])
+    cmd = [tools["krt_python"], router / "bga_fanout.py", src, "--output", raw, "--component", ref,
+           "--nets", *[krt_pattern(n) for n in nets], *["!" + krt_pattern(n) for n in pours],
+           "--escalation", "off", "--fab-tier", "standard", "--no-fix-drc-settings", *no_via_in_pad(kpy, base)]
+    for flag, val in (("--track-width", w), ("--via-size", via), ("--via-drill", drill),
+                      ("--clearance", (r.get("clearance_um") or 0) / 1000)):
+        if val:
+            cmd += [flag, f"{val:.4f}"]
+    if layout and layout.get("copper"):
+        names = layout.get("standard") or layout["copper"]
+        cmd += ["--layers", *names]
+        if layout.get("planes"):
+            cmd += ["--layer-costs", *["-1" if l in layout["planes"] else "1.0" for l in layout["copper"]]]
+    cmd += os.environ.get("BOARDWRIGHT_FANOUT_ARGS", "").split()         # extra settings, for experiments
+    rc, out, killed, secs = run_until(cmd, minutes, str(router))
+    res = {"engine": f"krt-fanout {ref}", "seconds": round(secs, 1), "raw": None}
+    if killed:
+        res["error"] = f"timed out after {minutes:g} minutes"
+    elif not raw.is_file():
+        res["error"] = f"the fan-out wrote no board (exit {rc}): " + " | ".join(
+            l for l in out.splitlines() if l.strip())[-200:]
+    else:
+        res["raw"] = raw
+    return res
+
+
 PAIR_ENDS = (("_P", "_N"), ("_DP", "_DM"), ("DP", "DM"), ("P", "N"), ("+", "-"))
 
 
@@ -1223,6 +1265,23 @@ def cmd_run(proj: Path, args: list) -> int:
                     if st.get("accepted") and st.get("board"):
                         start = {"pcb": st["board"], "open": dict(st["open"]["open"]), "drc": st["drc"],
                                  "board": st["board"]}
+        # Ball and land grid parts fanned out first, once, so every router starts from escaped balls. Off until
+        # measured: BOARDWRIGHT_FANOUT=1 turns it on.
+        if os.environ.get("BOARDWRIGHT_FANOUT") == "1" and "krt" in engines:
+            for g in _kicad_json(kpy, "grids", start["pcb"]) or []:
+                sig = [n for n in g["nets"] if n in chosen and n not in zone_nets and start["open"].get(n)]
+                pours = [n for n in g["nets"] if n in chosen and n in zone_nets]
+                if not sig:
+                    continue
+                tag = f"krt-fanout-{g['ref']}"
+                st = fanout_stage(tools, kpy, start["pcb"], work / tag, g["ref"], sig, pours, min(minutes, 10),
+                                  proj, layout)
+                evaluate(proj, kpy, work / tag, tag, st, start["open"], orig, sig + pours, start["pcb"], planes,
+                         frozen)
+                pre.append(st)
+                if st.get("accepted") and st.get("board"):
+                    start = {"pcb": st["board"], "open": dict(st["open"]["open"]), "drc": st["drc"],
+                             "board": st["board"]}
         FROZEN["nets"] = sorted(frozen)                # locked in the routers' copies from here on
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=len(sequences) or 1) as ex:

@@ -16,6 +16,7 @@
     python.exe -I engine_kicad.py trim   <in.kicad_pcb> <out.kicad_pcb> <nets.json>   remove undersized single-segment taps
     python.exe -I engine_kicad.py cut    <in.kicad_pcb> <base.kicad_pcb> <out.kicad_pcb> <request.json>
                                                                                      remove the tracks and vias DRC named
+    python.exe -I engine_kicad.py grids  <in.kicad_pcb>                              ball/land-grid parts and their nets
     python.exe -I engine_kicad.py planes <in.kicad_pcb>                              plane layers and the copper layer order
 
 open: by KiCad's own connectivity, not capped like the DRC's unconnected list (499 items). For each net,
@@ -487,6 +488,24 @@ def cmd_cut(a):
     return 0
 
 
+def cmd_grids(a):
+    """Parts whose SMD pads form a ball or land grid (BGA, LGA module, grid connector): at least 25 pads on at
+    least 4 rows and 4 columns, filling at least half the grid. Prints [{"ref", "pads", "nets"}]."""
+    pcbnew, b = load(a[0])
+    out = []
+    for fp in b.GetFootprints():
+        pads = [p for p in fp.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD]
+        if len(pads) < 25:
+            continue
+        xs = {round(pcbnew.ToMM(p.GetPosition().x), 2) for p in pads}
+        ys = {round(pcbnew.ToMM(p.GetPosition().y), 2) for p in pads}
+        if len(xs) >= 4 and len(ys) >= 4 and len(pads) >= 0.5 * len(xs) * len(ys):
+            out.append({"ref": fp.GetReference(), "pads": len(pads),
+                        "nets": sorted({p.GetNetname() for p in pads if p.GetNetname()})})
+    print(json.dumps(out))
+    return 0
+
+
 def cmd_merge(a):
     pcbnew, base = load(a[0])
     _p, res = load(a[1])
@@ -513,7 +532,7 @@ def cmd_merge(a):
 
 
 def main(argv):
-    cmds = {"dsn": cmd_dsn, "ses": cmd_ses, "merge": cmd_merge, "copper": cmd_copper, "open": cmd_open, "rules": cmd_rules, "near": cmd_near, "refill": cmd_refill, "zones": cmd_zones, "audit": cmd_audit, "planes": cmd_planes, "textguard": cmd_textguard, "moved": cmd_moved, "trim": cmd_trim, "cut": cmd_cut}
+    cmds = {"dsn": cmd_dsn, "ses": cmd_ses, "merge": cmd_merge, "copper": cmd_copper, "open": cmd_open, "rules": cmd_rules, "near": cmd_near, "refill": cmd_refill, "zones": cmd_zones, "audit": cmd_audit, "planes": cmd_planes, "textguard": cmd_textguard, "moved": cmd_moved, "trim": cmd_trim, "cut": cmd_cut, "grids": cmd_grids}
     if not argv or argv[0] not in cmds:
         print(__doc__)
         return 2
