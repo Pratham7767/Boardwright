@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0 (2026-11-29)
+The first public release since 0.6.1: it also contains everything listed under 0.7.0 below, which was never released on its own.
+
+**Install**
+- Boardwright's MCP server is a Python package: `uvx --from git+https://github.com/Pratham7767/Boardwright@v0.8.0 boardwright-mcp`, for any MCP client. The `boardwright` command sets up the routing engine (`boardwright setup-engine`), starts a project (`new`) and checks the setup (`doctor`). The release also has the `.whl` file.
+- The install guide covers the routing engine, the MCP package and engine problems (`docs/INSTALL.md`).
+
+**Budget and feedback**
+- Token budget per project: `"budget": {"tokens": N, "usd": X}` in `boardwright.json`. Use is counted on your computer (numbers only), shown at session start, warned about from 80 %, and at 100 % Claude stops and asks.
+- Diagnostics can be sent to the maintainer, only if you type `/boardwright:pcb-diagnostics on and send`: the report (prompt text only if you allowed it) and the routing engine's results, at most once a day. Off by default; nothing is sent until a report address is set up in the plugin.
+
+**Routing engine**
+- Freerouting 2.6.0 instead of the 2.5.1 nightly (jetson 1448 -> 1085-1373 open, royalblue 69 -> 59 on an idle machine), downloaded from its GitHub release and checked by checksum.
+- Freerouting gets 10 minutes past its time limit to write its result (a whole round was lost on jetson at 5).
+- Two experiments, off until they measure better: a fan-out of ball and land grid parts before routing (`BOARDWRIGHT_FANOUT=1`) and a local repair that cuts only the copper a DRC error names instead of dropping the net (`BOARDWRIGHT_DRC_CUT=1`).
+- Measured and rejected: a pass budget instead of a time limit (repeatable, but no better), plane taps at the board's minimum sizes (54 open against 38 on kit-dev).
+
+**Documents**
+- `docs/FEATURES.md`: every implemented feature with the file behind it.
+
 ## 0.7.0 (2026-11-18)
 An MCP server for every feature, a deterministic routing engine that routes before Claude does, and a new chat window inside KiCad. One download (the KiCad add-on) gives all of it.
 

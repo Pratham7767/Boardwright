@@ -30,6 +30,14 @@ curl -fsSL https://raw.githubusercontent.com/Pratham7767/Boardwright/main/instal
 
 The installer asks one question, then installs whatever is missing and asks you to sign in to Claude. Last step, in KiCad: **Plugin and Content Manager → Install from File...**, then pick the file the installer shows you.
 
+It also installs the **routing engine** (about 150 MB in your user folder), which routes the board on your computer before Claude does.
+
+Using Cursor, Claude Desktop or another MCP client instead? The checks and board edits install on their own as an MCP server:
+
+```bash
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.8.0 boardwright-mcp
+```
+
 More detail: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## How to use it
@@ -79,6 +87,12 @@ You rarely need to type these. When a choice is yours (guided or express, routin
 - **Out-of-date factory files.** The release check fails if any file in `fab/` is older than the board or circuit drawing.
 - **Part lifecycle.** For parts with an LCSC number, it reads LCSC's public product data and fails on a discontinued part. This is the seller's status, not the maker's.
 
+## The routing engine
+
+Before Claude routes anything, the engine runs two open-source routers (Freerouting and KiCadRoutingTools) on your computer, in strict mode, and keeps only copper that passes KiCad's design-rule check and Boardwright's own size and plane checks. It uses no tokens; Claude only finishes what is left.
+
+Measured on seven KiCad demo boards ([benchmark](docs/benchmark-engine.md)): 2- and 4-layer boards come out 89-100 % routed, 6- to 10-layer boards and boards with dense BGA parts about half, all with no new design-rule errors. Fast signals and mains nets are left for you unless you ask.
+
 ## Undo
 
 After every edit, Boardwright saves a snapshot of your design files. It is kept out of your way, in a hidden place inside git (or in a hidden folder if your board is not in a git repository). Type `/boardwright:pcb-undo` to see the steps and go back to one. Before it goes back, it saves the current state, so you can undo the undo. Only one Claude session can edit a board at a time, so two windows cannot overwrite each other.
@@ -89,7 +103,9 @@ Most commands run on the cheaper Sonnet or Haiku models. At the end of most stag
 
 ## Diagnostics (optional, off by default)
 
-Once per project, Claude asks with buttons whether you want this (or type `/boardwright:pcb-diagnostics on`). If you say yes, from then on it keeps a record in your project folder of how the work goes: your prompts (or only how many, with `on without prompts`), which models ran and what they cost, errors and failed checks. Keys, e-mail addresses and your user name are removed first. Nothing is sent: `/boardwright:pcb-diagnostics export` makes a zip, you read it, and you send it yourself if you want to. Turn it off with `/boardwright:pcb-diagnostics off`. Details: [privacy and diagnostics](docs/PRIVACY.md).
+Once per project, Claude asks with buttons whether you want this (or type `/boardwright:pcb-diagnostics on`). If you say yes, from then on it keeps a record in your project folder of how the work goes: your prompts (or only how many, with `on without prompts`), which models ran and what they cost, errors and failed checks. Keys, e-mail addresses and your user name are removed first. Nothing is sent: `/boardwright:pcb-diagnostics export` makes a zip, you read it, and you send it yourself if you want to. Turn it off with `/boardwright:pcb-diagnostics off`. If you want to help improve Boardwright, `/boardwright:pcb-diagnostics on and send` also sends that report (without your prompts unless you allowed them) at most once a day. Details: [privacy and diagnostics](docs/PRIVACY.md).
+
+**Token budget.** Put `"budget": {"tokens": 2000000}` (or `"usd": 20`) in your project's `boardwright.json`. Boardwright counts the tokens the project uses, on your computer, warns from 80 %, and at 100 % Claude stops and asks you before doing more.
 
 New to these words? See the [glossary](docs/GLOSSARY.md).
 
@@ -109,6 +125,8 @@ New to these words? See the [glossary](docs/GLOSSARY.md).
 ## More documents
 
 - [Install guide](docs/INSTALL.md): installing, updating, removing, fixing problems
+- [Everything that is built](docs/FEATURES.md), with the file behind each feature
+- [Routing engine benchmark](docs/benchmark-engine.md)
 - [Glossary](docs/GLOSSARY.md): the circuit-board words used here, explained simply
 - [Test guide](docs/TESTING.md): what to try if you are helping test Boardwright
 - [How the pipeline works](plugin/README.md): the commands, checks and helpers
