@@ -4,7 +4,7 @@ Nothing in this repository uploads anything by itself. These are the steps you r
 
 ## Before a release
 
-1. Put the same version number in `plugin/.claude-plugin/plugin.json` and `kicad-addon/metadata.json`.
+1. Put the same version number in `plugin/.claude-plugin/plugin.json`, `kicad-addon/metadata.json`, `pyproject.toml` and `src/boardwright/__init__.py` (`check_all.py` and the release check compare all four; the MCP server reads it from `plugin.json`).
 2. Add a section for that version at the top of `CHANGELOG.md`. It becomes the release notes.
 3. Run every check:
 
@@ -19,17 +19,18 @@ python tools/check_all.py
 Tag the version and push the tag (use your version number):
 
 ```bash
-git tag -a v0.5.0 -m "Boardwright 0.5.0"
+git tag -a v0.8.0 -m "Boardwright 0.8.0"
 ```
 ```bash
-git push origin v0.5.0
+git push origin v0.8.0
 ```
 
-GitHub then builds the KiCad chat-button zip and publishes a release with three files:
+GitHub then builds the KiCad chat-button zip and the MCP server package and publishes a release with five files:
 
 - `boardwright-kicad-<version>.zip`, the add-on;
 - `boardwright-kicad.zip`, the same file under the fixed name the installers download;
-- `metadata.repository.json`, the details KiCad's add-on store needs.
+- `metadata.repository.json`, the details KiCad's add-on store needs;
+- `boardwright-<version>-py3-none-any.whl` and `boardwright-<version>.tar.gz`, the MCP server package (`pip install` or `uvx`).
 
 ## After a check against the safety standard
 

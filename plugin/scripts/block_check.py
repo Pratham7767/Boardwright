@@ -188,7 +188,9 @@ def parse_netlist(root):
         ls = c.find("libsource")
         comps[ref] = {
             "ref": ref, "value": (c.findtext("value") or "").strip(), "fields": fields,
-            "excluded": any("exclude_from_board" in p for p in props),
+            # not on the built board: excluded from the board, or Do Not Populate (a DNP decoupling capacitor or
+            # pull-up must not satisfy a check)
+            "excluded": any("exclude_from_board" in p for p in props) or "dnp" in props,
             "dnp": "dnp" in props,
             "lib": ls.get("lib") if ls is not None else "",
             "part": ls.get("part") if ls is not None else "",

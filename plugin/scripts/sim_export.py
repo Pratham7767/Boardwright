@@ -41,6 +41,7 @@ def main(argv: list) -> int:
     lines, failed = [], 0
     for fmt, name, use in EXPORTS:
         target = out / name.format(stem=f["stem"])
+        target.unlink(missing_ok=True)      # an old file left by a failed export must not count as this one
         r = subprocess.run([cli, "pcb", "export", fmt, "-o", str(target), str(f["pcb"])], capture_output=True,
                            text=True, encoding="utf-8", errors="replace")
         text = (r.stdout or "") + (r.stderr or "")

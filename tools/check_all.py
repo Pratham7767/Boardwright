@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,9 +59,11 @@ def skip(name: str, why: str) -> None:
 def check_versions() -> None:
     plugin = json.loads((ROOT / "plugin/.claude-plugin/plugin.json").read_text("utf-8"))["version"]
     addon = json.loads((ROOT / "kicad-addon/metadata.json").read_text("utf-8"))["versions"][0]["version"]
-    ok = plugin == addon
+    pyproj = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text("utf-8")).group(1)
+    pkg = re.search(r'__version__ = "([^"]+)"', (ROOT / "src/boardwright/__init__.py").read_text("utf-8")).group(1)
+    ok = plugin == addon == pyproj == pkg
     results.append(("versions agree", "ok" if ok else "FAIL"))
-    print(f"[{'ok' if ok else 'FAIL'}] versions agree (plugin {plugin}, add-on {addon})")
+    print(f"[{'ok' if ok else 'FAIL'}] versions agree (plugin {plugin}, add-on {addon}, pyproject {pyproj}, package {pkg})")
 
 
 def main() -> int:

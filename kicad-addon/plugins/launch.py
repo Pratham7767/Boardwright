@@ -93,8 +93,11 @@ def kicad_config_dirs() -> list:
     env = os.environ.get("KICAD_CONFIG_HOME")
     if env:
         return [Path(env)]
-    base = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "kicad"
-    return sorted((d for d in base.glob("*.*") if d.is_dir()), reverse=True)
+    base = Path(os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kicad"
+
+    def version(d):                     # "10.0" after "9.0": compare numbers, not text
+        return tuple(int(x) if x.isdigit() else -1 for x in d.name.split("."))
+    return sorted((d for d in base.glob("*.*") if d.is_dir()), key=version, reverse=True)
 
 
 def recent_boards() -> list:

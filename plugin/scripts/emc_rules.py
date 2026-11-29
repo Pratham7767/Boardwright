@@ -125,6 +125,14 @@ def main(argv: list) -> int:
             continue
         refs = [lid for lid in neighbours(t.GetLayer()) if gfill.get(lid)]
         if not refs:
+            # no ground pour on any neighbouring layer: for a fast net that is the worst case, not a skip
+            if net in fast:
+                rec = r1.setdefault(net, [0.0, 0.0, None, set()])
+                rec[0] += t.GetLength() / 1e6
+                if rec[2] is None:
+                    p = t.GetStart()
+                    rec[2] = (pcbnew.ToMM(p.x), pcbnew.ToMM(p.y))
+                rec[3].add(board.GetLayerName(t.GetLayer()) + " (no ground pour next to it)")
             continue
         pts = segs(t, pcbnew)
         bad = [p for p in pts if not any(grounded(lid, p) for lid in refs)]
@@ -177,11 +185,24 @@ def main(argv: list) -> int:
                 f"protection on the net: a cable on this port carries the IC's noise out and ESD in")
 
     # R4: fast net near the board edge
-    edges = [s for s in board.GetDrawings() if s.GetClass() == "PCB_SHAPE" and s.GetLayer() == pcbnew.Edge_Cuts]
+    # the outline as KiCad builds it (rectangles, arcs and circles as real edges); a rectangle's start and end
+    # are opposite corners, so reading each shape as one line measured to its diagonal
     elines = []
-    for s in edges:
-        a, b = s.GetStart(), s.GetEnd()
-        elines.append(((pcbnew.ToMM(a.x), pcbnew.ToMM(a.y)), (pcbnew.ToMM(b.x), pcbnew.ToMM(b.y))))
+    ps = pcbnew.SHAPE_POLY_SET()
+    try:
+        ok = board.GetBoardPolygonOutlines(ps, False)      # KiCad 10: aInferOutlineIfNecessary
+    except TypeError:
+        ok = board.GetBoardPolygonOutlines(ps)             # KiCad 9
+    if ok:
+        for o in range(ps.OutlineCount()):
+            for ch in [ps.Outline(o)] + [ps.Hole(o, h) for h in range(ps.HoleCount(o))]:
+                pts = [(pcbnew.ToMM(ch.CPoint(i).x), pcbnew.ToMM(ch.CPoint(i).y)) for i in range(ch.PointCount())]
+                elines += [(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+    else:
+        for s in board.GetDrawings():
+            if s.GetClass() == "PCB_SHAPE" and s.GetLayer() == pcbnew.Edge_Cuts:
+                a, b = s.GetStart(), s.GetEnd()
+                elines.append(((pcbnew.ToMM(a.x), pcbnew.ToMM(a.y)), (pcbnew.ToMM(b.x), pcbnew.ToMM(b.y))))
 
     def dist_seg(p, a, b):
         ax, ay = a

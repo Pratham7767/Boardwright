@@ -34,6 +34,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bw_project import SetupError, load_config, md_table, project_files, write_report  # noqa: E402
 
+
+def board_is_fast(project, cfg) -> bool:
+    """PROJECT.md lists fast interfaces (the planner's "fast" property): then this gate must have data."""
+    try:
+        import plan
+        return "fast" in plan.project_properties(project, cfg)
+    except Exception:
+        return False
+
 BEGIN = "# >>> boardwright generated high-speed rules (hs_rules.py --write; do not edit by hand) >>>"
 END = "# <<< boardwright generated high-speed rules <<<"
 C_MM_PER_PS = 0.299792458
@@ -147,8 +156,16 @@ def main(argv: list) -> int:
     project = Path(args[0]).resolve() if args else Path.cwd()
     try:
         f = project_files(project)
-        hs = load_config(project).get("high_speed")
+        cfg = load_config(project)
+        hs = cfg.get("high_speed")
         if not isinstance(hs, dict) or not hs.get("pairs"):
+            if board_is_fast(project, cfg):
+                msg = ("PROJECT.md lists fast interfaces but boardwright.json declares no high_speed.pairs: "
+                       "declare the pairs (or set Fast interfaces to none); the gate does not pass on no data.")
+                print("hs_rules: FAIL " + msg)
+                write_report(project, "hs-check", {"pass": False, "errors": 1, "pairs": [], "why": msg},
+                             ["# High-speed pairs (hs_rules.py)", "", msg, "", "Result: FAIL"])
+                return 1
             print("hs_rules: no high_speed.pairs in boardwright.json; nothing to check.")
             write_report(project, "hs-check", {"pass": True, "errors": 0, "pairs": []},
                          ["# High-speed pairs (hs_rules.py)", "", "No pairs declared.", "", "Result: PASS"])

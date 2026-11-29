@@ -99,12 +99,29 @@ def board_stackup(pcb: Path) -> dict | None:
     return None
 
 
+def board_is_fast(project, cfg) -> bool:
+    """PROJECT.md lists fast interfaces (the planner's "fast" property): then this gate must have data."""
+    try:
+        import plan
+        return "fast" in plan.project_properties(project, cfg)
+    except Exception:
+        return False
+
+
 def main(argv: list) -> int:
     project = Path(argv[0]).resolve() if argv else Path.cwd()
     try:
         f = project_files(project)
-        hs = load_config(project).get("high_speed") or {}
+        cfg = load_config(project)
+        hs = cfg.get("high_speed") or {}
         targets = hs.get("impedance") or []
+        if not targets and board_is_fast(project, cfg):
+            msg = ("PROJECT.md lists fast interfaces but boardwright.json declares no high_speed.impedance "
+                   "targets: declare them (or set Fast interfaces to none); the gate does not pass on no data.")
+            print("impedance_check: FAIL " + msg)
+            write_report(project, "impedance", {"pass": False, "errors": 1, "rows": [], "why": msg},
+                         ["# Impedance estimate (impedance_check.py)", "", msg, "", "Result: FAIL"])
+            return 1
         if not targets:
             print("impedance_check: no high_speed.impedance in boardwright.json; nothing to check.")
             write_report(project, "impedance", {"pass": True, "errors": 0, "rows": []},

@@ -2,7 +2,7 @@
 
 Where Boardwright stands and how to continue, for any Claude (or person) picking it up. Update it at the end of each working session.
 
-**State (2026-11-24): version 0.7.0, on `main`.** Pushed up to `0e38465`; local commit `290a03c` (Freerouting rounds on big boards) and the files from this hand-over are not pushed yet.
+**State (2026-11-30): version 0.8.0, on `main`, everything pushed.**
 
 ## What exists
 - **Claude Code plugin** (`plugin/`): skills `pcb-*`, hooks (`plugin/scripts/edit_hooks.py`: edit lock, history, guards), gate scripts, the MCP server `plugin/scripts/bw_mcp.py` (15 tools).
@@ -13,7 +13,7 @@ Where Boardwright stands and how to continue, for any Claude (or person) picking
 ## Open items
 1. **Routing on very big boards.** jetson (10 layers, 2946 connections) stays at about 44 %: Freerouting completes few nets there in 15 minutes and KiCadRoutingTools' setup is too slow on it. video (4 layers) reaches 79 % with Freerouting rounds but depends on free memory. Next ideas in `docs/research/pathfinder-plan.md`.
 2. **OmniRoute for development** (owner's wish, 2026-11-24): `tools/dev/ensure-omniroute.ps1` / `.sh` install a private Node 24 and OmniRoute (pinned) and start it, so Claude Code can keep working through other AI providers when the Claude plan's limit is reached. Not run yet: an automatic safety check in Claude Code refused to let Claude run it; the owner runs it once by hand (`powershell -ExecutionPolicy Bypass -File tools\dev\ensure-omniroute.ps1`). Keys are created in OmniRoute's own dashboard and never go into this repo.
-3. **Release tag.** No `v0.7.0` tag yet; tagging publishes a GitHub release, so it waits for the owner.
+3. **Release tag.** v0.8.0 is the first release since 0.6.1 (0.7.0 was never tagged); it includes the MCP package (`boardwright-mcp`), the token budget and opt-in report sending.
 4. **Freerouting**: switch from the nightly to the first proper 2.5.1 release when it appears.
 
 ## Routing accuracy: task list (from `reports/Routing ideas from KiCad community.md` in the example project)

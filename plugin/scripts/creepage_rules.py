@@ -205,9 +205,11 @@ def check(project: Path, f: dict, plans: list) -> tuple:
             if bmin is None:          # 0.0 mm (copper touching) is the worst case and must be checked
                 continue
             rn_c, rn_k = f"bw_{p['slug']}_clearance", f"bw_{p['slug']}_creepage"
-            if bmin + 1e-6 < p["clearance_rule_mm"] and not (hits.get(rn_c) or hits.get(rn_k)):
+            # the 2-D same-layer distance is the creepage path on a flat surface: compare it with the larger of
+            # creepage and clearance (rule_mm), else a rule that matches nothing passes at clearance <= d < creepage
+            if bmin + 1e-6 < p["rule_mm"] and not (hits.get(rn_c) or hits.get(rn_k)):
                 problems.append(f"the checks disagree on '{p['name']}': barrier_check.py measured {bmin:.2f} mm "
-                                f"(< {p['clearance_rule_mm']} mm) but KiCad's DRC reported no violation of its rules. "
+                                f"(< {p['rule_mm']} mm) but KiCad's DRC reported no violation of its rules. "
                                 "The rule may match nothing: check the net classes.")
             elif bmin + 1e-6 >= p["rule_mm"] and (hits.get(rn_c) or hits.get(rn_k)):
                 notes.append(f"'{p['name']}': KiCad reports a violation that the 2-D check does not see "

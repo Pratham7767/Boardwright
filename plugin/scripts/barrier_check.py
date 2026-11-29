@@ -72,8 +72,10 @@ if not isinstance(BC, dict) and isinstance(CFG.get("safety"), dict) and CFG["saf
     except Exception as e:          # SetupError / ValueError from the safety section
         die(f"cannot derive the barrier from the safety section: {e}")
     BC = {"hazard_netclasses": sorted({c for p in _plans for c in p["hot_classes"]}),
-          "min_mm": min(p["clearance_rule_mm"] for p in _plans), "top": 10, "include_zone_fill": True}
-    if len({p["clearance_rule_mm"] for p in _plans}) > 1:
+          "min_mm": min(p["rule_mm"] for p in _plans), "top": 10, "include_zone_fill": True}
+    # rule_mm (the larger of creepage and clearance): this check measures the same-layer distance, which on a
+    # surface layer is the creepage path
+    if len({p["rule_mm"] for p in _plans}) > 1:
         print(f"Note: {len(_plans)} barriers with different distances; this run uses the smallest, {BC['min_mm']} mm.")
     print(f"Barrier taken from the safety section: classes {BC['hazard_netclasses']}, {BC['min_mm']} mm")
 if not isinstance(BC, dict):

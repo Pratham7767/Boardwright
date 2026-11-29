@@ -1,10 +1,11 @@
 name: release
 
-# Push a tag such as v0.3.0 (it must match the version in kicad-addon/metadata.json).
+# Push a tag such as v0.8.0 (it must match the version in the plugin, the add-on and pyproject.toml).
 # This builds the KiCad add-on and publishes a GitHub release with:
 #   boardwright-kicad-<version>.zip   the add-on, versioned
 #   boardwright-kicad.zip             the same file under the fixed name the installers download
 #   metadata.repository.json          metadata for the KiCad add-on repository (with the real download URL)
+#   boardwright-<version>-py3-none-any.whl and .tar.gz   the MCP server package (pip / uvx)
 on:
   push:
     tags: ["v*"]
@@ -21,14 +22,18 @@ jobs:
         run: |
           VER=$(python3 -c "import json;print(json.load(open('kicad-addon/metadata.json'))['versions'][0]['version'])")
           PVER=$(python3 -c "import json;print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
-          [ "v$VER" = "$GITHUB_REF_NAME" ] && [ "$VER" = "$PVER" ] || { echo "tag $GITHUB_REF_NAME, add-on $VER, plugin $PVER must agree"; exit 1; }
+          YVER=$(python3 -c "import re;print(re.search(r'(?m)^version = \"([^\"]+)\"', open('pyproject.toml').read()).group(1))")
+          [ "v$VER" = "$GITHUB_REF_NAME" ] && [ "$VER" = "$PVER" ] && [ "$VER" = "$YVER" ] || { echo "tag $GITHUB_REF_NAME, add-on $VER, plugin $PVER, pyproject $YVER must agree"; exit 1; }
           echo "VER=$VER" >> "$GITHUB_ENV"
       - name: Tests
         run: |
           python3 kicad-addon/tests/test_core.py
           bash -n install/install.sh
+          for t in plugin/tests/test_diagnostics.py plugin/tests/test_mcp.py plugin/tests/test_plan_evidence.py; do python3 "$t"; done
       - name: Build the KiCad add-on
         run: python3 kicad-addon/build.py --download-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/boardwright-kicad-$VER.zip"
+      - name: Build the MCP server package
+        run: pipx run build --outdir dist .
       - name: Release notes from CHANGELOG.md
         run: awk '/^## /{n++} n==1' CHANGELOG.md > notes.md
       - name: Publish the release
@@ -38,4 +43,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --title "Boardwright $GITHUB_REF_NAME" --notes-file notes.md \
             "kicad-addon/dist/boardwright-kicad-$VER.zip" \
             "kicad-addon/dist/boardwright-kicad.zip" \
-            "kicad-addon/dist/metadata.repository.json"
+            "kicad-addon/dist/metadata.repository.json"             dist/boardwright-$VER-py3-none-any.whl dist/boardwright-$VER.tar.gz
