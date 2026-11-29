@@ -166,6 +166,12 @@ def main():
     check("redact() kinds", D.redact("ghp_" + "a" * 25) == "[redacted:github-token]" and D.redact("AKIA" + "A" * 16) == "[redacted:aws-key]"
           and "[redacted:bearer]" in D.redact("Authorization: Bearer abc.def")
           and "[redacted:private-key]" in D.redact("-----BEGIN RSA PRIVATE KEY-----\nxx\n-----END RSA PRIVATE KEY-----"))
+    leaks = [t for t in ("MYSQL_PASSWORD=hunter2", "AWS_SECRET_ACCESS_KEY=abcdef", "GITHUB_TOKEN=abc123",
+                         '{"password": "hunter2"}', '"api_key": "zzz"', "Authorization: Basic dXNlcjpwYXNz")
+             if any(v in D.redact(t) for v in ("hunter2", "abcdef", "abc123", "zzz", "dXNlcjpwYXNz"))]
+    check("secrets with prefixed names, JSON quotes and Basic auth are removed", not leaks, str(leaks))
+    check("token counts are not mistaken for secrets", D.redact("max_tokens: 4096, input_tokens=10") ==
+          "max_tokens: 4096, input_tokens=10")
 
     # more secret kinds
     rd = D.redact

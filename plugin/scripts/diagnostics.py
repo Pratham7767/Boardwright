@@ -94,7 +94,10 @@ def _build_patterns():
         ("aws-key", re.compile(r"AKIA[0-9A-Z]{16}"), None),
         ("bearer", re.compile(r"Bearer\s+\S+", re.I), None),
         # key=value secrets: the key name stays, the value goes
-        ("secret", re.compile(r"\b(api[_-]?key|secret|token|passwd|password|pwd|auth)\b(\s*[:=]\s*)\S+", re.I),
+        ("basic-auth", re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{8,}"), None),
+        # MYSQL_PASSWORD=, GITHUB_TOKEN=, "api_key": "..." (not the max_tokens or input_tokens counts)
+        ("secret", re.compile(r"\b([A-Za-z0-9_]*(?:api[_-]?key|secret|token(?!s)|passwd|password|pwd)[A-Za-z0-9_]*"
+                              r"|auth(?:orization)?)(['\"]?\s*[:=]\s*['\"]?)(?!\[redacted)[^\s'\",;}]+", re.I),
          r"\1\2[redacted:secret]"),
         ("password", re.compile(r"\bpassword\s+\S+", re.I), None),
     ]
@@ -472,8 +475,11 @@ def budget_of(proj) -> dict:
 
 def usage_totals(proj) -> dict:
     """All tokens (input, output, cache) and the API-equivalent cost recorded for this project so far."""
-    t = _agg_usage([r for S in load_sessions(proj) for r in S.get("usage", {}).values()])
-    return {"tokens": sum(t["tok"]), "usd": _cost_val(t), "requests": t["requests"]}
+    # keyed by message id across sessions: a resumed session that repeats earlier messages is not counted twice
+    t = _agg_usage(list({k: r for S in load_sessions(proj) for k, r in S.get("usage", {}).items()}.values()))
+    # usd: the priced requests only; usd_partial when some could not be priced (fast mode, unknown model), so the
+    # dollar budget still holds as a floor instead of switching off
+    return {"tokens": sum(t["tok"]), "usd": t["cost"], "usd_partial": t["unknown"], "requests": t["requests"]}
 
 
 def budget_line(proj, at: float = 0.0) -> str:
@@ -486,9 +492,9 @@ def budget_line(proj, at: float = 0.0) -> str:
     if "tokens" in b:
         frac = max(frac, u["tokens"] / b["tokens"])
         parts.append(f"{u['tokens']:,} of {b['tokens']:,} tokens")
-    if "usd" in b and u["usd"] is not None:
+    if "usd" in b:
         frac = max(frac, u["usd"] / b["usd"])
-        parts.append(f"${u['usd']:.2f} of ${b['usd']:.2f} ({COST_LABEL})")
+        parts.append(("at least " if u["usd_partial"] else "") + f"${u['usd']:.2f} of ${b['usd']:.2f} ({COST_LABEL})")
     if frac < at:
         return ""
     line = f"Budget: {', '.join(parts)} used ({frac:.0%})."

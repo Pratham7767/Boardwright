@@ -131,12 +131,12 @@ def drc_full(pcb: Path, refill: bool = False) -> dict | None:
     if not cli:
         return None
     out = Path(tempfile.mkdtemp(prefix="bwengdrc")) / "drc.json"
-    subprocess.run([cli, "pcb", "drc", "--format", "json", "--severity-all",
-                    *(["--refill-zones", "--save-board"] if refill else []), "-o", str(out), str(pcb)],
-                   capture_output=True)
     try:
+        subprocess.run([cli, "pcb", "drc", "--format", "json", "--severity-all",
+                        *(["--refill-zones", "--save-board"] if refill else []), "-o", str(out), str(pcb)],
+                       capture_output=True, timeout=1800)
         d = json.loads(out.read_text("utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     finally:
         shutil.rmtree(out.parent, ignore_errors=True)
@@ -235,10 +235,22 @@ def choose(proj: Path, files: dict, open_map: dict, patterns: list, allow_fast: 
 
 # ------------------------------------------------------------------ stages
 def merge(kpy, base: Path, result: Path, out: Path, nets: list, work: Path) -> tuple:
-    nj = work / "nets.json"
+    nj = out.with_suffix(".nets.json")          # one per merge: parallel seeds share `work`
     nj.write_text(json.dumps(nets), "utf-8")
     rc, text, _t, _s = sh([kpy, "-I", HERE / "engine_kicad.py", "merge", base, result, out, nj], timeout=300)
     return rc == 0 and out.is_file(), text.strip()[-300:]
+
+
+def kill_tree(p) -> None:
+    """Kill a process and its children (KiCadRoutingTools starts KiCad Python helpers that otherwise keep running
+    and holding the log file), then reap it."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+    p.kill()
+    try:
+        p.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def krt_pattern(net: str) -> str:
@@ -312,12 +324,10 @@ def run_until(cmd, minutes: float, cwd: str, stop_file: Path | None = None, grac
                     try:
                         p.wait(timeout=grace)
                     except subprocess.TimeoutExpired:
-                        p.kill()
-                        p.wait()
+                        kill_tree(p)
                         killed = True
                 else:
-                    p.kill()
-                    p.wait()
+                    kill_tree(p)
                     killed = True
         out = log.read_text("utf-8", errors="replace")
         return p.returncode, out, killed, time.time() - t0
@@ -426,6 +436,8 @@ def fanout_stage(tools: dict, kpy: str, base: Path, work: Path, ref: str, nets: 
         sz = {}
     for n in nets:
         for vals in (sz.get(n) or {}).values():
+            if not vals or len(vals) < 3 or None in vals[:3]:
+                continue
             w, via, drill = max(w, vals[0]), max(via, vals[1]), max(drill, vals[2])
     cmd = [tools["krt_python"], router / "bga_fanout.py", src, "--output", raw, "--component", ref,
            "--nets", *[krt_pattern(n) for n in nets], *["!" + krt_pattern(n) for n in pours],
@@ -704,7 +716,10 @@ def _kicad_json(kpy: str, *args) -> dict | list | None:
 
 def board_planes(kpy: str, pcb: Path) -> dict:
     """{"planes": {layer: net}, "copper": [layers]} (empty when it cannot be read)."""
-    return _kicad_json(kpy, "planes", pcb) or {"planes": {}, "copper": []}
+    got = _kicad_json(kpy, "planes", pcb)
+    if not isinstance(got, dict) or "planes" not in got:
+        raise Setup("could not read the board's copper layers and planes (KiCad's Python failed); nothing was changed")
+    return got
 
 
 def audit(kpy: str, pcb: Path, nets: list, planes: dict, pairs: list | None = None,
@@ -719,7 +734,10 @@ def audit(kpy: str, pcb: Path, nets: list, planes: dict, pairs: list | None = No
                                    "base": str(base) if base else "", "via_in_pad_ok": VIA_IN_PAD["ok"],
                                    "sizes_file": SIZES["file"]}),
                        "utf-8")
-        return _kicad_json(kpy, "audit", pcb, req) or {}
+        got = _kicad_json(kpy, "audit", pcb, req)
+        if not isinstance(got, dict):
+            return {n: "the size audit could not run (KiCad's Python failed or timed out)" for n in nets}
+        return got
     finally:
         try:
             req.unlink()
@@ -920,6 +938,10 @@ def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pla
         keep = without(keep, bad)
         if not keep:
             break
+    else:
+        # out of attempts with drops still pending: the last merged board was built before them
+        keep = []
+        st["error"] = "the checks did not settle within the attempts allowed"
     if not any(n in nets for n in keep):
         keep = []                               # only moved nets left: nothing gained, keep the board as it was
     op = open_counts(kpy, merged) if keep else open_counts(kpy, base_pcb)
@@ -1244,7 +1266,7 @@ def cmd_run(proj: Path, args: list) -> int:
                     st = planes_stage(tools, kpy, start["pcb"], work / "planes-first", pours, min(minutes, 10), proj,
                                       layout)
                     evaluate(proj, kpy, work / "planes-first", "krt-planes-first", st, start["open"], orig, pours,
-                             start["pcb"], planes)
+                             start["pcb"], planes, frozen)
                     pre.append(st)
                     if st.get("accepted") and st.get("board"):
                         start = {"pcb": st["board"], "open": dict(st["open"]["open"]), "drc": st["drc"],
@@ -1260,7 +1282,7 @@ def cmd_run(proj: Path, args: list) -> int:
                     if w and g:
                         st["engine"] = f"{tag} ({w:g}/{g:g} mm)"
                     evaluate(proj, kpy, work / tag, tag, st, start["open"], orig, st["coupled"], start["pcb"],
-                             planes)
+                             planes, frozen)
                     pre.append(st)
                     if st.get("accepted") and st.get("board"):
                         start = {"pcb": st["board"], "open": dict(st["open"]["open"]), "drc": st["drc"],
@@ -1386,6 +1408,11 @@ def main(argv: list) -> int:
         return cmd_run(proj, argv[2:])
     except (Setup, SetupError) as exc:
         print(f"ERROR: {exc}")
+        return 2
+    except Exception as exc:                    # a crash must not read as "routed, with leftovers" (exit 1)
+        import traceback
+        traceback.print_exc()
+        print(f"ERROR: the engine failed: {type(exc).__name__}: {exc}")
         return 2
 
 

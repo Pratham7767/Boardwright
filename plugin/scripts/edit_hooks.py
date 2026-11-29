@@ -214,8 +214,12 @@ def main() -> None:
         if d:
             import diagnostics
             on = d.group(1).lower() == "on"
-            prompts = not re.search(r"(?i)without prompts|no[- ]prompts", d.group(2))
-            send = on and bool(re.search(r"(?i)\bsend", d.group(2)))
+            rest = d.group(2)
+            # prompts are left out on any wording that leaves them out; sending only on a plain "and send" (or "send"
+            # with no negation), never on "don't send" / "no sending" (refusing is always the safe reading)
+            prompts = not re.search(r"(?i)\b(without|no|not|exclude|excluding|skip|leave out)\b[^.]*prompt", rest)
+            send = on and bool(re.search(r"(?i)\bsend\b", rest)) and not re.search(
+                r"(?i)\b(no|not|don'?t|never)\s+(\w+\s+)?send\b", rest)
             diagnostics.set_consent(proj, on, prompts, said[:200], send=send)
             print("Diagnostics recording turned " + ("on" if on else "off") + " by the user (recorded by the plugin"
                   + (", prompts included" if on and prompts else ", prompts left out" if on else "")

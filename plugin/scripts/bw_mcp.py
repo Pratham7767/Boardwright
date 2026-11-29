@@ -41,6 +41,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 PROTOCOL = "2025-06-18"
+try:                                       # one version for the plugin, the add-on and this server
+    VERSION = json.loads((HERE.parent / ".claude-plugin" / "plugin.json").read_text("utf-8"))["version"]
+except (OSError, ValueError, KeyError):
+    VERSION = "unknown"
 TIMEOUT = 600
 MAX_CHARS = 12000
 WHO = "mcp-" + uuid.uuid4().hex[:8]       # this server process, as an editor of the board
@@ -165,6 +169,8 @@ def cap(text, limit=MAX_CHARS):
             break
         used += len(ln) + 1
         keep = i + 1
+    if keep == 0:                     # one line longer than the limit: keep its start rather than nothing
+        return text[:limit - 100] + "\n(cut: the rest of a very long line; ask with a narrower selector)"
     rest = len(lines) - keep
     return "\n".join(lines[:keep]) + f"\n(cut: {rest} more lines; ask with detail or a narrower selector)"
 
@@ -604,7 +610,7 @@ def handle(msg):
         want = (msg.get("params") or {}).get("protocolVersion")
         return {"protocolVersion": want if want in ("2024-11-05", "2025-03-26", PROTOCOL) else PROTOCOL,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "boardwright", "version": "0.7.0"},
+                "serverInfo": {"name": "boardwright", "version": VERSION},
                 "instructions": INSTRUCTIONS}
     if method == "ping":
         return {}

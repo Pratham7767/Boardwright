@@ -816,8 +816,9 @@ def main(argv) -> int:
             name = next(k for k in o if k in OPS)
             try:
                 out += OPS[name](bd, o if name != "find" else o["find"], ctx)
-            except (ValueError, KeyError, TypeError) as exc:
-                out.append(f"{name}: FAILED {exc}")
+            except Exception as exc:        # any failure (IndexError, pcbnew's RuntimeError ...) rolls the batch back
+                out.append(f"{name}: FAILED {type(exc).__name__}: {exc}" if not isinstance(
+                    exc, (ValueError, KeyError, TypeError)) else f"{name}: FAILED {exc}")
                 failed = True
                 break
     finally:
