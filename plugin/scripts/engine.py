@@ -1181,7 +1181,7 @@ def cmd_run(proj: Path, args: list) -> int:
                         # Big board: skipped. Its full setup took more than 30 minutes before the first net; its
                         # lean setup (an obstacle cache only for the routed nets) was fast, but routed in batches
                         # it left more open than Freerouting alone (video: 636 against 375) and every batch on
-                        # jetson ran out of time. See docs/research/pathfinder-plan.md.
+                        # jetson ran out of time. See docs/dev/research/pathfinder-plan.md.
                         v["stages"].append({"engine": step, "seconds": 0.0, "accepted": False, "routed_nets": [],
                                             "why": f"skipped on a board this big ({sum(cur_open.values())} open "
                                                    "connections): Freerouting does better there"})

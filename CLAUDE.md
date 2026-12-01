@@ -1,6 +1,6 @@
 # Boardwright: working rules
 
-Read `HANDOFF.md` first: where the work stands, what is open, how to resume. These rules come from the owner and apply to every session, on any computer.
+Read `docs/dev/HANDOFF.md` first: where the work stands, what is open, how to resume. These rules come from the owner and apply to every session, on any computer.
 
 - **Commits:** the owner's own git identity only. No `Co-Authored-By: Claude` or other Claude attribution line in commit messages (it puts Claude in the GitHub contributors list). Push to `origin main` only when the owner asks. Never rewrite pushed history without asking.
 - **One product, one download:** keep the repo an MCP server (`plugin/scripts/bw_mcp.py`, registered in `plugin/.mcp.json`) and a Claude Code plugin. The KiCad add-on (`kicad-addon/`, built by `kicad-addon/build.py`) is the single thing a user installs; every feature must be reachable from it, and anything that needs installing is offered from the chat's Setup checks, asking first. Rebuild the add-on after changes.

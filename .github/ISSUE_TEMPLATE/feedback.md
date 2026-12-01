@@ -1,6 +1,6 @@
 ---
 name: Tester feedback
-about: How a test run went (see docs/TESTING.md)
+about: How a test run went (see docs/dev/TESTING.md)
 labels: feedback
 ---
 

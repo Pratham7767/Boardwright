@@ -3,8 +3,8 @@
 # providers when the Claude plan's limit is reached. For people developing Boardwright; the product itself does
 # not need it.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\dev\ensure-omniroute.ps1          install if missing, start
-#   powershell -ExecutionPolicy Bypass -File tools\dev\ensure-omniroute.ps1 -Check   say what is there, change nothing
+#   powershell -ExecutionPolicy Bypass -File plugin\scripts\setup_omniroute.ps1          install if missing, start
+#   powershell -ExecutionPolicy Bypass -File plugin\scripts\setup_omniroute.ps1 -Check   say what is there, change nothing
 #
 # Everything goes into %LOCALAPPDATA%\Boardwright\dev (or BOARDWRIGHT_DEV_DIR): a private Node.js 24 (OmniRoute
 # needs Node 22.22+ or 24+; the system Node is left alone) and OmniRoute, both pinned and checked by checksum.

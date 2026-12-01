@@ -32,7 +32,7 @@
 
 ## Next
 
-0. Version 0.6 ([PLAN-0.6.md](PLAN-0.6.md)) is done. Its measured effect is in [benchmark.md](benchmark.md). Next for editing: measure bigger boards and more runs.
+0. Version 0.6 ([PLAN-0.6.md](dev/PLAN-0.6.md)) is done. Its measured effect is in [benchmark-editing.md](dev/benchmark-editing.md). Next for editing: measure bigger boards and more runs.
 1. Testers design a first board from scratch and report what went wrong.
 2. Check the safety tables against the purchased standards.
 3. Optional simulation: a conducted-noise model of switching power supplies in ngspice, and a signal model of a USB pair with openEMS.

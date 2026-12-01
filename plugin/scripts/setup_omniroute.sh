@@ -3,8 +3,8 @@
 # MIT) is installed and running, so Claude Code can keep working on Boardwright through other AI providers when
 # the Claude plan's limit is reached. For people developing Boardwright; the product itself does not need it.
 #
-#   bash tools/dev/ensure-omniroute.sh            install if missing, start
-#   bash tools/dev/ensure-omniroute.sh --check    say what is there, change nothing
+#   bash plugin/scripts/setup_omniroute.sh            install if missing, start
+#   bash plugin/scripts/setup_omniroute.sh --check    say what is there, change nothing
 #
 # Everything goes into ~/.local/share/boardwright/dev (or BOARDWRIGHT_DEV_DIR): a private Node.js 24 (OmniRoute
 # needs Node 22.22+ or 24+; the system Node is left alone) and OmniRoute, both pinned and checked by checksum.

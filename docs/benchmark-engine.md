@@ -78,7 +78,7 @@ Each pair ran at the same time (open connections after; 0 new DRC errors in ever
 
 `BOARDWRIGHT_FR_NECK=board` restores the old setting for comparison. A first attempt ran four benchmarks at once and failed with out-of-memory errors (numpy, a Java VM crash); those runs were discarded and rerun two at a time. Results: `tools/bench/results/engine-r13-*.json`.
 
-Research done this round (in `docs/research/round13/`): Freerouting's source (necked retry, fallback strategies, single-threaded passes), a survey of open-source routers (Freerouting 2.6.0 released 2026-11-25 with large reported gains, not yet benchmarked here), KiCadRoutingTools' pair, escape and plane options, KiCad's push-and-shove router (no headless route API in KiCad 10), and the tscircuit capacity autorouter studied with the REA reverse-engineering tool (its global corridor routing, step budgets, escape templates and DRC repair loop, written up as specs).
+Research done this round (in `docs/dev/research/round13/`): Freerouting's source (necked retry, fallback strategies, single-threaded passes), a survey of open-source routers (Freerouting 2.6.0 released 2026-11-25 with large reported gains, not yet benchmarked here), KiCadRoutingTools' pair, escape and plane options, KiCad's push-and-shove router (no headless route API in KiCad 10), and the tscircuit capacity autorouter studied with the REA reverse-engineering tool (its global corridor routing, step budgets, escape templates and DRC repair loop, written up as specs).
 
 ## Full run after round 12 (0.7.0, default runs)
 
@@ -237,7 +237,7 @@ What changed after round 3:
 - **Blame by place:** when a new DRC error names no routed net, the nets with new copper within 3 mm of the error are dropped instead of the whole stage.
 - **Pours refilled with the project's rules:** the baseline and every checked result are refilled by `kicad-cli` on a project copy, which applies the project's own rules file; KiCad's Python refill did not, which made pour-to-pad errors on jetson that no route caused. The routers still chain the boards as merged (given the refilled boards, Freerouting routed half as much on video); the board written to the project is refilled by `kicad-cli` and checked once more before it is written.
 - Freerouting detects plane nets by itself in this build ("configured for plane routing"), so no plane-net setting is passed.
-- Tried and not kept: KiCadRoutingTools' lean setup on big boards (6 s instead of 30+ minutes, but it left more open than Freerouting alone, video 636 against 375), and Freerouting without fan-out on big boards (jetson slightly better, video much worse). See `docs/research/pathfinder-plan.md`.
+- Tried and not kept: KiCadRoutingTools' lean setup on big boards (6 s instead of 30+ minutes, but it left more open than Freerouting alone, video 636 against 375), and Freerouting without fan-out on big boards (jetson slightly better, video much worse). See `docs/dev/research/pathfinder-plan.md`.
 
 Open connections left after the engine with the final 0.7.0 code (lower is better); no run added a DRC error:
 
@@ -254,7 +254,7 @@ Open connections left after the engine with the final 0.7.0 code (lower is bette
 Notes, honestly:
 - **Video depends on the machine.** Freerouting stops at a time limit (15 minutes here). The same code left 317 open on a quiet machine and 734-745 when only about 3 GB of memory was free (Freerouting is a Java program that needs a lot of memory on a board this size). A longer limit, or more free memory, helps big boards directly.
 - An earlier run of this round reported cm5 10 and royalblue 31 open. Those were checked with pours refilled by KiCad's Python, which ignores a project's own rules file; every check now refills with `kicad-cli` and the project's rules, as KiCad itself does, and the numbers above are from that stricter check.
-- Jetson's Freerouting stage is now kept (it was thrown out whole before). In 15 minutes Freerouting finishes few nets on a board that size; the rest needs much longer runs or the deeper router work in `docs/research/pathfinder-plan.md`.
+- Jetson's Freerouting stage is now kept (it was thrown out whole before). In 15 minutes Freerouting finishes few nets on a board that size; the rest needs much longer runs or the deeper router work in `docs/dev/research/pathfinder-plan.md`.
 
 ## Round 3: Freerouting's nightly build (0.7.0)
 

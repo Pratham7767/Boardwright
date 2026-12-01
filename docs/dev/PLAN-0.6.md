@@ -13,7 +13,7 @@ The numbers in brackets are the feature numbers from that review.
 
 ## Phase 0: measure first
 
-Run 5 tasks on the example board (move parts, set a net class, route a few nets, place decoupling capacitors, fix a DRC error), 2–3 times each, and record tokens, tool calls, time, cost and pass/fail in `docs/benchmark.md`.
+Run 5 tasks on the example board (move parts, set a net class, route a few nets, place decoupling capacitors, fix a DRC error), 2–3 times each, and record tokens, tool calls, time, cost and pass/fail in `docs/dev/benchmark-editing.md`.
 
 **Done when:** there is a "before" table. Every later phase is measured against it.
 

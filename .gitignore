@@ -8,3 +8,4 @@ Thumbs.db
 .env.*
 *omniroute*key*
 /dist/
+.pytest_cache/

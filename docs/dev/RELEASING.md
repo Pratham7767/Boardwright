@@ -44,7 +44,7 @@ Run `python tools/mark_table_checked.py` on its own to see every table and its s
 
 ## Telling testers
 
-Send them the repository link and `docs/TESTING.md`. Installing is one command, plus one step in KiCad (**Install from File...**).
+Send them the repository link and `docs/dev/TESTING.md`. Installing is one command, plus one step in KiCad (**Install from File...**).
 
 ## KiCad's official add-on store (optional)
 

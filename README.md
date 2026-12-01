@@ -1,18 +1,48 @@
-# Boardwright
+<p align="center">
+  <img src="docs/img/banner.svg" alt="Boardwright" width="720">
+</p>
 
-[![checks](https://github.com/Pratham7767/Boardwright/actions/workflows/checks.yml/badge.svg)](https://github.com/Pratham7767/Boardwright/actions/workflows/checks.yml)
+<p align="center">
+  <a href="https://github.com/Pratham7767/Boardwright/actions/workflows/checks.yml"><img src="https://github.com/Pratham7767/Boardwright/actions/workflows/checks.yml/badge.svg" alt="checks"></a>
+  <a href="https://github.com/Pratham7767/Boardwright/releases/latest"><img src="https://img.shields.io/github/v/release/Pratham7767/Boardwright?color=2f7d5a" alt="release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="license MIT"></a>
+  <img src="https://img.shields.io/badge/KiCad-9%20%7C%2010-314cb0" alt="KiCad 9 | 10">
+  <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="python 3.10+">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555" alt="Windows | Linux">
+  <img src="https://img.shields.io/badge/MCP-server-6b4fbb" alt="MCP server">
+</p>
 
-**Boardwright helps you design a circuit board in KiCad by chatting with Claude.**
+<p align="center">
+  <a href="docs/INSTALL.md">Install</a> ·
+  <a href="docs/FEATURES.md">Features</a> ·
+  <a href="docs/Boardwright-User-Guide.pdf">User guide</a> ·
+  <a href="docs/benchmark-engine.md">Benchmark</a> ·
+  <a href="https://github.com/Pratham7767/Boardwright/issues">Issues</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-You describe the board you want. Claude chooses the parts, draws the circuit, lays out the board and makes the files a factory needs to build it. At each step, Boardwright checks the work. If a check fails, the work stops until the problem is fixed.
+**Boardwright helps you design a circuit board in KiCad by chatting with an AI.** You describe the board you want. The AI chooses the parts, draws the circuit, lays out the board and makes the files a factory needs to build it. At every stage Boardwright checks the work, and if a check fails the work stops until the problem is fixed.
 
 It is free and open source. It never orders, uploads or publishes anything for you.
 
-## What you need
+<p align="center">
+  <img src="docs/img/board-3d.png" alt="A USB sensor board designed with Boardwright, 3D view" width="49%">
+  <img src="docs/guide/img/chat-night-chat.png" alt="The Boardwright chat window inside KiCad" width="24%">
+</p>
+<p align="center"><sub>Left: <a href="examples/usb-sensor-test">the example board</a>, made from a one-line idea to factory files. Right: the chat window docked to KiCad's PCB Editor.</sub></p>
 
-- **KiCad 9 or 10**, the free circuit-board design program.
-- **Claude Code** with a paid Claude plan, or an Anthropic API account. Every message uses your own plan.
-- **Windows 11 or Linux.** Mac is not tested yet.
+## What it does
+
+- **Eight gated stages** from an idea to factory files: spec, parts, power, schematic, layout, EMC, BOM, release.
+- **Checks you can trust**: KiCad's ERC and DRC at every stage, plus safety distances for mains boards, high-speed and impedance checks, EMC layout rules, factory limits and part lifecycle. No check can be switched off to make it pass.
+- **A routing engine** that routes the board on your computer, without using tokens, and keeps only copper that passes the checks.
+- **Inside KiCad**: a chat button on the PCB Editor's toolbar, live edits you can watch, and undo for every step.
+- **Cheap models do the work, the strongest one checks it** before a stage counts.
+- **An MCP server** with 15 tools, for Claude Code, Cursor, Claude Desktop or any other MCP client.
+
+<p align="center">
+  <img src="docs/img/stages.svg" alt="The eight stages, each ending in a gate" width="100%">
+</p>
 
 ## Install
 
@@ -22,34 +52,28 @@ On **Windows**, open PowerShell and paste:
 irm https://raw.githubusercontent.com/Pratham7767/Boardwright/main/install/install.ps1 | iex
 ```
 
-On **Linux**, open a terminal and paste:
+On **Linux**:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Pratham7767/Boardwright/main/install/install.sh | bash
 ```
 
-The installer asks one question, then installs whatever is missing and asks you to sign in to Claude. Last step, in KiCad: **Plugin and Content Manager → Install from File...**, then pick the file the installer shows you.
+The installer asks one question, installs whatever is missing (KiCad, Claude Code, the plugin, the routing engine) from official sources, and asks you to sign in. Last step, in KiCad: **Plugin and Content Manager → Install from File...** and pick the file the installer shows you.
 
-It also installs the **routing engine** (about 150 MB in your user folder), which routes the board on your computer before Claude does.
-
-Using Cursor, Claude Desktop or another MCP client instead? The checks and board edits install on their own as an MCP server:
+Only want the tools for another MCP client?
 
 ```bash
 uvx --from git+https://github.com/Pratham7767/Boardwright@v0.8.0 boardwright-mcp
 ```
 
-More detail: [docs/INSTALL.md](docs/INSTALL.md).
+Everything else, including updating and removing: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## How to use it
 
-1. Make an empty folder for your board and open it in Claude Code.
-2. Type `/boardwright:pcb-doctor` to check that everything is set up.
+1. Make an empty folder for your board and open it in Claude Code, or open a board in KiCad and click the **Boardwright** button on the toolbar.
+2. Type `/boardwright:pcb-doctor` to check the setup.
 3. Type `/boardwright:pcb-new guided` and describe your board in a sentence or two.
-4. Answer Claude's questions. It works through eight stages and stops after each one to show you what it did.
-
-You can also open a board in KiCad and click the **Boardwright** chat button on the toolbar.
-
-Other commands:
+4. Answer the questions. Boardwright works through the eight stages and stops after each one to show you what it did.
 
 | Command | What it does |
 |---|---|
@@ -57,84 +81,54 @@ Other commands:
 | `/boardwright:pcb-gates` | Runs every check and changes nothing |
 | `/boardwright:pcb-review` | Reviews a board you already have and writes a report |
 | `/boardwright:pcb-auto <idea>` | Designs a whole board with as few stops as possible |
-| `/boardwright:pcb-undo` | Lists the saved steps and goes back to an earlier one |
-| `/boardwright:pcb-plan` | Optional, for bigger boards: Claude proposes where tracks may run, and only you approve |
-| `/boardwright:pcb-diagnostics` | Optional: keeps a private record of how the work went, so you can send a report back if you want |
+| `/boardwright:pcb-undo` | Lists the saved steps and goes back to one |
+| `/boardwright:pcb-plan` | For bigger boards: the AI proposes where tracks may run, and only you approve |
+| `/boardwright:pcb-diagnostics` | Optional private record of how the work went, and a token budget |
 
-You rarely need to type these. When a choice is yours (guided or express, routing plan mode, which routes to approve, diagnostics), Claude asks with buttons and you click. The commands are there if you prefer typing.
-
-## The eight stages
-
-| Stage | What happens | The check that must pass |
-|---|---|---|
-| 1. Spec | Write down what the board must do | Every requirement has a value |
-| 2. Parts | Choose the parts and save their datasheets | Every part has a datasheet and a checked pin list |
-| 3. Power | Work out the current each part needs | Every power supply has spare capacity |
-| 4. Schematic | Draw the circuit | No wiring errors |
-| 5. Layout | Place the parts and draw the copper tracks | No spacing or connection errors |
-| 6. Interference | Look for things that could cause radio interference | No serious problem found |
-| 7. Parts list | Check that the parts can be bought | No part is out of stock or discontinued |
-| 8. Release | Make the factory files | Files made, plus a list of things you must check yourself |
-
-## What it checks
-
-- **Wiring and spacing.** KiCad's own checks, run at every stage.
-- **Safety on mains boards.** Boards that plug into the wall need enough distance between the dangerous side and the safe side. Boardwright works out the distance the safety standard asks for, makes KiCad enforce it, and measures it a second way to be sure. It also checks the fuse, the safety capacitors and how fast the board discharges after you unplug it.
-- **Radio interference (EMC).** It looks for common layout mistakes that make a board noisy, and lists the frequencies to test first.
-- **Fast signals.** For USB and other fast connections, it checks track lengths, the layer changes and the estimated impedance.
-- **Power.** It estimates whether each power supply has enough small capacitors near the chips.
-- **Factory limits.** Profiles for JLCPCB, PCBWay, OSH Park and Eurocircuits. Each value comes from the factory's own page, with the page and date. A value the factory does not publish is marked "unverified".
-- **Out-of-date factory files.** The release check fails if any file in `fab/` is older than the board or circuit drawing.
-- **Part lifecycle.** For parts with an LCSC number, it reads LCSC's public product data and fails on a discontinued part. This is the seller's status, not the maker's.
+When a choice is yours (guided or express, routing plan, approvals, diagnostics), Boardwright asks with buttons and you click.
 
 ## The routing engine
 
-Before Claude routes anything, the engine runs two open-source routers (Freerouting and KiCadRoutingTools) on your computer, in strict mode, and keeps only copper that passes KiCad's design-rule check and Boardwright's own size and plane checks. It uses no tokens; Claude only finishes what is left.
+Before the AI routes anything, the engine runs two open-source routers, Freerouting and KiCadRoutingTools, on your computer in strict mode. It keeps only copper that passes KiCad's design-rule check and Boardwright's own size and plane checks, and leaves the rest for the AI.
 
-Measured on seven KiCad demo boards ([benchmark](docs/benchmark-engine.md)): 2- and 4-layer boards come out 89-100 % routed, 6- to 10-layer boards and boards with dense BGA parts about half, all with no new design-rule errors. Fast signals and mains nets are left for you unless you ask.
+<p align="center">
+  <img src="docs/img/engine-before.png" alt="pic_programmer demo board before routing" width="45%">
+  <img src="docs/img/engine-after.png" alt="the same board after the routing engine" width="45%">
+</p>
+<p align="center"><sub>KiCad's pic_programmer demo board: tracks removed (left), then routed by the engine (right): 86 of 86 connections, no new design-rule errors.</sub></p>
 
-## Undo
+On seven KiCad demo boards ([benchmark](docs/benchmark-engine.md)), 2- and 4-layer boards come out 89-100 % routed; 6- to 10-layer boards and boards with dense BGA parts about half. Fast signals and mains nets are left for you unless you ask.
 
-After every edit, Boardwright saves a snapshot of your design files. It is kept out of your way, in a hidden place inside git (or in a hidden folder if your board is not in a git repository). Type `/boardwright:pcb-undo` to see the steps and go back to one. Before it goes back, it saves the current state, so you can undo the undo. Only one Claude session can edit a board at a time, so two windows cannot overwrite each other.
+## What it checks
 
-## Cheap models do the work, the strongest one checks it
+- **Wiring and spacing**: KiCad's own ERC and DRC, at every stage.
+- **Mains safety**: the creepage and clearance the safety standard asks for, enforced as KiCad rules and measured a second way; fuse, safety capacitors and discharge time.
+- **EMC**: common layout mistakes that make a board noisy, and the frequencies to test first.
+- **Fast signals**: track lengths, layer changes and estimated impedance for USB and other fast links.
+- **Power**: capacitors near every chip.
+- **Factory limits**: JLCPCB, PCBWay, OSH Park and Eurocircuits, each value with its source page and date.
+- **Parts**: out-of-date factory files and discontinued parts (LCSC) fail the release.
 
-Most commands run on the cheaper Sonnet or Haiku models. At the end of most stages a helper on the strongest model, Opus, checks the work before the stage counts. Details: [plugin/README.md](plugin/README.md).
+## Undo, privacy, budget
 
-## Diagnostics (optional, off by default)
-
-Once per project, Claude asks with buttons whether you want this (or type `/boardwright:pcb-diagnostics on`). If you say yes, from then on it keeps a record in your project folder of how the work goes: your prompts (or only how many, with `on without prompts`), which models ran and what they cost, errors and failed checks. Keys, e-mail addresses and your user name are removed first. Nothing is sent: `/boardwright:pcb-diagnostics export` makes a zip, you read it, and you send it yourself if you want to. Turn it off with `/boardwright:pcb-diagnostics off`. If you want to help improve Boardwright, `/boardwright:pcb-diagnostics on and send` also sends that report (without your prompts unless you allowed them) at most once a day. Details: [privacy and diagnostics](docs/PRIVACY.md).
-
-**Token budget.** Put `"budget": {"tokens": 2000000}` (or `"usd": 20`) in your project's `boardwright.json`. Boardwright counts the tokens the project uses, on your computer, warns from 80 %, and at 100 % Claude stops and asks you before doing more.
-
-New to these words? See the [glossary](docs/GLOSSARY.md).
+- **Undo**: every edit is saved as a step; `/boardwright:pcb-undo` goes back, and saves the current state first. Only one session edits a board at a time.
+- **Diagnostics** are off unless you turn them on, kept in your project folder, and sent only if you type `/boardwright:pcb-diagnostics on and send`. [Privacy](docs/PRIVACY.md).
+- **Token budget**: put `"budget": {"tokens": 2000000}` (or `"usd": 20`) in `boardwright.json`. You are warned from 80 %, and at 100 % the AI stops and asks.
+- **Security**: a project someone sends you cannot run code by opening it. [SECURITY.md](SECURITY.md).
 
 ## Important limits
 
-- **Boardwright does not make a board safe or certified.** Its reports help a qualified person check the design. They are not a safety certificate or a lab test.
+- **Boardwright does not make a board safe or certified.** Its reports help a qualified person check the design; they are not a safety certificate or a lab test.
 - **Mains boards can kill.** A qualified person must check them before they are switched on.
-- Some numbers, such as the safety distances, come from published summaries of the standards, not from the standards themselves. The reports say so.
-- Interference and many safety properties can only be measured on a real, built board.
-- To sell a product, you need lab tests and your own declaration. In India that can mean BIS registration; in the US, FCC rules; in Europe, the CE rules.
-- Boardwright never sees your passwords or keys. Signing in is done by Claude Code itself.
+- Some numbers, such as safety distances, come from published summaries of the standards; the reports say so.
+- Interference and many safety properties can only be measured on a real board.
+- Boardwright never sees your passwords or keys. Signing in is done by the AI tool itself.
 
-## Example
+## More
 
-[examples/usb-sensor-test](examples/usb-sensor-test) is a small USB temperature and humidity sensor board made with Boardwright, with the report from every stage.
-
-## More documents
-
-- [Install guide](docs/INSTALL.md): installing, updating, removing, fixing problems
-- [Everything that is built](docs/FEATURES.md), with the file behind each feature
-- [Routing engine benchmark](docs/benchmark-engine.md)
-- [Glossary](docs/GLOSSARY.md): the circuit-board words used here, explained simply
-- [Test guide](docs/TESTING.md): what to try if you are helping test Boardwright
-- [How the pipeline works](plugin/README.md): the commands, checks and helpers
-- [The KiCad chat button](kicad-addon/README.md)
-- [Privacy and diagnostics](docs/PRIVACY.md): what is recorded, only if you turn it on, and how to send it
-- [What is planned next](docs/ROADMAP.md)
-- [For maintainers](docs/RELEASING.md)
-- [Other projects used](THIRD_PARTY.md)
+- [Install guide](docs/INSTALL.md) · [Everything that is built](docs/FEATURES.md) · [Glossary](docs/GLOSSARY.md) · [Roadmap](docs/ROADMAP.md)
+- [How the pipeline works](plugin/README.md) · [The KiCad chat button](kicad-addon/README.md) · [All documents](docs/README.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Other projects used](THIRD_PARTY.md) · [Changelog](CHANGELOG.md)
 
 ## Licence
 

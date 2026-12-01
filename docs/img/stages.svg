@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 190" width="960" height="190" role="img" aria-label="The eight gated stages: spec, parts, power, schematic, layout, EMC, BOM, release">
+  <title>The eight gated stages</title>
+  <style>
+    .chip { fill: #e8f5ee; stroke: #2f7d5a; stroke-width: 2; }
+    .num { font: 600 15px 'Segoe UI', Arial, sans-serif; fill: #2f7d5a; }
+    .name { font: 600 17px 'Segoe UI', Arial, sans-serif; fill: #14402c; }
+    .gate { font: 13px 'Segoe UI', Arial, sans-serif; fill: #3d6b55; }
+    .arrow { stroke: #8bbfa5; stroke-width: 2.5; fill: none; marker-end: url(#a); }
+    @media (prefers-color-scheme: dark) {
+      .chip { fill: #12301f; stroke: #5fc596; }
+      .num { fill: #5fc596; } .name { fill: #e6f4ec; } .gate { fill: #a9d6bf; }
+      .arrow { stroke: #4b8a6c; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#8bbfa5"/>
+    </marker>
+  </defs>
+  <g transform="translate(10,20)">
+    <!-- 8 chips, 110 wide, 120 apart -->
+    <g><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">1</text><text class="name" x="12" y="50">Spec</text><text class="gate" x="12" y="72">every value</text></g>
+    <g transform="translate(118,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">2</text><text class="name" x="12" y="50">Parts</text><text class="gate" x="12" y="72">datasheets</text></g>
+    <g transform="translate(236,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">3</text><text class="name" x="12" y="50">Power</text><text class="gate" x="12" y="72">headroom</text></g>
+    <g transform="translate(354,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">4</text><text class="name" x="12" y="50">Schematic</text><text class="gate" x="12" y="72">ERC clean</text></g>
+    <g transform="translate(472,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">5</text><text class="name" x="12" y="50">Layout</text><text class="gate" x="12" y="72">DRC clean</text></g>
+    <g transform="translate(590,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">6</text><text class="name" x="12" y="50">EMC</text><text class="gate" x="12" y="72">no critical</text></g>
+    <g transform="translate(708,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">7</text><text class="name" x="12" y="50">BOM</text><text class="gate" x="12" y="72">in stock</text></g>
+    <g transform="translate(826,0)"><rect class="chip" x="0" y="0" width="104" height="86" rx="12"/><text class="num" x="12" y="24">8</text><text class="name" x="12" y="50">Release</text><text class="gate" x="12" y="72">fab files</text></g>
+    <path class="arrow" d="M104 43h12"/><path class="arrow" d="M222 43h12"/><path class="arrow" d="M340 43h12"/>
+    <path class="arrow" d="M458 43h12"/><path class="arrow" d="M576 43h12"/><path class="arrow" d="M694 43h12"/>
+    <path class="arrow" d="M812 43h12"/>
+    <text class="gate" x="0" y="130">Each stage stops at a gate: the work goes on only when its check passes. A strong model reviews the work before the gate counts.</text>
+  </g>
+</svg>
