@@ -47,7 +47,7 @@ if not os.path.isdir(PROJ):
 
 
 def single(ext):
-    f = glob.glob(os.path.join(PROJ, "*" + ext))
+    f = glob.glob(os.path.join(glob.escape(PROJ), "*" + ext))
     if len(f) != 1:
         die(f"expected exactly one *{ext} in {PROJ}, found {len(f)}")
     return f[0]

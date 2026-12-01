@@ -121,8 +121,13 @@ def hazardous_nets(proj: Path, rules: Rules, names: list) -> dict:
         try:
             data, _p, _n = safety_class.analyse(proj)
         except Exception as exc:
-            if safety_class.mains_declared(proj):
-                return {n: f"mains board whose safety setup cannot be read ({exc})" for n in names}
+            try:
+                cfg = json.loads((proj / "boardwright.json").read_text("utf-8"))
+            except Exception:
+                cfg = None
+            has_safety = not isinstance(cfg, dict) or any(k in cfg for k in ("safety", "barrier"))
+            if safety_class.mains_declared(proj) or has_safety:
+                return {n: f"safety setup that cannot be read ({exc}): every net is protected" for n in names}
             data = {"domains": []}
         for d in data.get("domains", []):
             if d.get("es") != "ES1":
@@ -610,6 +615,8 @@ def op_place(bd: Board, a, ctx):
         raise ValueError("no footprint " + q["ref"])
     target = bd.pad(q["near"])
     within = float(q.get("within", 3))
+    if not 0 < within <= 50:
+        raise ValueError(f"place: within must be more than 0 and at most 50 mm (got {within})")
     rots = q.get("rot", [0, 90, 180, 270])
     rots = rots if isinstance(rots, list) else [rots]
     side = q.get("side", "F")

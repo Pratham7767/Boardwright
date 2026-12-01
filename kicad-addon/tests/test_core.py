@@ -255,7 +255,13 @@ def test_lean_tools():
     assert "not loaded in this chat" in argv[argv.index("--append-system-prompt") + 1]
     full = core.build_argv("claude")
     assert "--strict-mcp-config" not in full and "not loaded" not in full[full.index("--append-system-prompt") + 1]
-    print("ok  KiCad editing tools only when needed (stage rule, switch, lean command line)")
+    every = core.full_mcp_config(ROOT.parent / "plugin")
+    names = list(json.loads(every)["mcpServers"])
+    assert names == ["plugin_boardwright_boardwright", "plugin_boardwright_kicad-live",
+                     "plugin_boardwright_kicad-schematic"] and "${CLAUDE_PLUGIN_ROOT}" not in every, names
+    pinned = core.build_argv("claude", full_mcp=every)
+    assert "--strict-mcp-config" in pinned and "not loaded" not in pinned[pinned.index("--append-system-prompt") + 1]
+    print("ok  KiCad editing tools only when needed (stage rule, switch, lean command line); servers always pinned")
 
 
 def test_codex_and_omniroute():

@@ -14,7 +14,10 @@ YES=0; SIGNIN=1; OPEN=1; CHECK=0
 for a in "$@"; do
   case "$a" in --yes) YES=1 ;; --no-signin) SIGNIN=0 ;; --no-open) OPEN=0 ;; --check) CHECK=1; OPEN=0 ;; esac
 done
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || true)"
+HERE=""   # a clone only when this script is a file in it (with curl | bash there is no file)
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"
+fi
 LOCAL=0; [ -n "$HERE" ] && [ -f "$HERE/.claude-plugin/marketplace.json" ] && LOCAL=1
 OS="$(uname -s)"; DISTRO=""; LIKE=""
 if [ -r /etc/os-release ]; then . /etc/os-release; DISTRO="${ID:-}"; LIKE="${ID_LIKE:-}"; fi
@@ -154,7 +157,7 @@ else
     if $PY "$HERE/kicad-addon/build.py" >/dev/null; then ZIP="$HERE/kicad-addon/dist/boardwright-kicad.zip"
     else warn "the add-on build failed, so no add-on package was made (an older zip is not used). Run: $PY kicad-addon/build.py"; fi
   elif ask "Download the add-on zip from $ADDON_URL ?"; then
-    ZIP="${TMPDIR:-/tmp}/boardwright-kicad.zip"
+    ZIP="$(mktemp -d)/boardwright-kicad.zip"   # a new private folder: no other user can place a file there
     curl -fsSL -o "$ZIP" "$ADDON_URL" || { ZIP=""; warn "download failed"; }
     if [ -n "$ZIP" ]; then   # the SHA-256 the release publishes next to the zip
       WANT=$(curl -fsSL "${ADDON_URL%/*}/metadata.repository.json" 2>/dev/null \

@@ -433,7 +433,7 @@ def fanout_stage(tools: dict, kpy: str, base: Path, work: Path, ref: str, nets: 
     ball of `nets` gets a short escape and a via to a layer the routers can reach, so they no longer start boxed in
     ("8/8 neighbors blocked" under jetson's connector). Balls of the pour nets get a via for their plane (its
     plane drop). Same strict mode and the board's own sizes as the router; plane layers closed to tracks."""
-    src, raw, d = stage_dir(proj, work, base, f"fanout-{ref}", kpy)
+    src, raw, d = stage_dir(proj, work, base, "fanout-" + re.sub(r"[^A-Za-z0-9_-]", "_", ref), kpy)
     router = Path(tools["krt"]) / "py_router"
     r = board_rules(kpy, base)
     w, via, drill = (r.get("width_um") or 0) / 1000, (r.get("via_um") or 0) / 1000, (r.get("drill_um") or 0) / 1000
@@ -1083,9 +1083,12 @@ def cmd_run(proj: Path, args: list) -> int:
         a = args[i]
         if a == "--nets":
             i += 1
+            n0 = len(patterns)
             while i < len(args) and not args[i].startswith("--"):
                 patterns.append(args[i])
                 i += 1
+            if len(patterns) == n0:
+                raise Setup("--nets needs at least one net name or pattern")
             continue
         if a == "--engines":
             if i + 1 >= len(args):
@@ -1122,6 +1125,8 @@ def cmd_run(proj: Path, args: list) -> int:
     work = Path(tempfile.mkdtemp(prefix="bwengine"))
     holder = False
     try:
+        import hashlib
+        start_hash = hashlib.sha256(pcb.read_bytes()).hexdigest()     # the board as the run found it
         base_pcb = make_copy(proj, work / "base")
         # The baseline errors are found the same way every result is checked (kicad-cli refills the zones with the
         # project's rules), so pour shapes that only a refill changes do not count as new errors (jetson). That
@@ -1212,7 +1217,9 @@ def cmd_run(proj: Path, args: list) -> int:
                         # Best of N: Freerouting with different item-order seeds side by side, each checked by
                         # KiCad's DRC like any stage; the one leaving the fewest open connections is kept (ties to
                         # the lowest seed). N follows free memory: each run is a Java process.
-                        n = max(1, min(FR_SEEDS, 1 + int(max(0.0, free_memory_gb() - FR_SEED_GB) // FR_SEED_GB)))
+                        # the variants run side by side: each gets its share of the free memory
+                        share = free_memory_gb() / max(1, len(sequences))
+                        n = max(1, min(FR_SEEDS, 1 + int(max(0.0, share - FR_SEED_GB) // FR_SEED_GB)))
                         if os.environ.get("BOARDWRIGHT_FR_SEEDS", "").isdigit():      # to measure it
                             n = max(1, int(os.environ["BOARDWRIGHT_FR_SEEDS"]))
                         from concurrent.futures import ThreadPoolExecutor as _TP
@@ -1305,7 +1312,7 @@ def cmd_run(proj: Path, args: list) -> int:
                 pours = [n for n in g["nets"] if n in chosen and n in zone_nets]
                 if not sig:
                     continue
-                tag = f"krt-fanout-{g['ref']}"
+                tag = "krt-fanout-" + re.sub(r"[^A-Za-z0-9_-]", "_", str(g["ref"]))
                 st = fanout_stage(tools, kpy, start["pcb"], work / tag, g["ref"], sig, pours, min(minutes, 10),
                                   proj, layout)
                 evaluate(proj, kpy, work / tag, tag, st, start["open"], orig, sig + pours, start["pcb"], planes,
@@ -1365,7 +1372,16 @@ def cmd_run(proj: Path, args: list) -> int:
             if fbad:
                 raise Setup("the final board did not pass KiCad's DRC after its zones were refilled; nothing was "
                             "written (" + "; ".join(l.strip() for l in flines[1:3]) + ")")
-            shutil.copyfile(final, pcb)
+            # nobody opened or changed the board while the engine ran (KiCad, the user, another tool): checked
+            # again right before the write, and the write itself is atomic (a stop half way leaves the old board)
+            if lck.exists():
+                raise Setup(f"KiCad opened the board while the engine ran ({lck.name}); nothing was written")
+            if hashlib.sha256(pcb.read_bytes()).hexdigest() != start_hash:
+                raise Setup("the board file changed while the engine ran (saved in KiCad or by another tool); "
+                            "nothing was written, so those changes are kept. Run the engine again.")
+            tmp = pcb.with_name(pcb.name + ".bwtmp")
+            shutil.copyfile(final, tmp)
+            os.replace(tmp, pcb)
             history.Store(proj).snap(f"engine: routed {routed_total} nets (krt {nk}, freerouting {nf})")
         if not dry:                                                   # 8
             write_reports(proj, data)

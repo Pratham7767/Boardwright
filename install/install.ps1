@@ -155,7 +155,9 @@ if ($Local -and $py) {
         Warn "the add-on build failed (build.py exit code $LASTEXITCODE), so no add-on package was made; an older zip in kicad-addon\dist is NOT used. Run: python kicad-addon\build.py"
     } else { $zip = Join-Path $Here 'kicad-addon\dist\boardwright-kicad.zip' }
 } elseif (Ask "Download the add-on zip from $AddonUrl ?") {
-    $zip = Join-Path $env:TEMP 'boardwright-kicad.zip'
+    $zdir = Join-Path $env:TEMP ("boardwright-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $zdir | Out-Null
+    $zip = Join-Path $zdir 'boardwright-kicad.zip'
     try { Invoke-WebRequest $AddonUrl -OutFile $zip -UseBasicParsing } catch { $zip = $null; Warn "download failed: $_" }
     if ($zip) {   # the SHA-256 the release publishes next to the zip
         $want = $null

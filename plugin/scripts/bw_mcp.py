@@ -29,7 +29,6 @@ at 12,000 characters; the reply is text only (with structuredContent, Claude Cod
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -563,8 +562,9 @@ def t_digest(proj, a):
 
 def _datasheet_cmd(proj, a, pages):
     script = str(HERE / "datasheet_index.py")
-    uv = shutil.which("uv")      # the script's inline metadata pulls pypdf
-    base = [uv, "run", script] if uv else [sys.executable, script]
+    from bw_project import which_outside_cwd
+    uv = which_outside_cwd("uv")      # the script's inline metadata pulls pypdf
+    base = [uv, "run", "--no-config", "--no-project", "--script", script] if uv else [sys.executable, script]
     return [*base, str(proj), *[str(n) for n in (a.get("names") or [])], *(["--all"] if a.get("all") else []),
             *(["--pages", pages] if pages else []), *(["--force"] if a.get("force") else [])]
 

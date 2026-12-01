@@ -86,7 +86,8 @@ def answers_of(inp: dict, response) -> dict:
             if isinstance(response.get(key), dict):
                 out.update({str(k): str(v) for k, v in response[key].items()})
     elif isinstance(response, str):
-        out.update({k: v for k, v in re.findall(r'"([^"]+)"\s*=\s*"([^"]*)"', response)})
+        for k, v in re.findall(r'"([^"]+)"\s*=\s*"([^"]*)"', response):
+            out.setdefault(k, v)
     return out
 
 
@@ -141,7 +142,9 @@ def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = Fa
                      creationflags=flags, start_new_session=os.name != "nt")
 
 
-PROTECTED = re.compile(r"consent\.json|consent\.key|choices\.json|set_consent|set_choice")
+PROTECTED = re.compile(r"consent\.json|consent\.key|choices\.json|set_consent|set_choice", re.I)
+SIGNING_KEY = re.compile(r"consent\.key", re.I)          # signs the user's diagnostics answer: never read
+USER_FILES = ("consent.json", "choices.json", "consent.key")
 # a plain look at a file (cat, type, Get-Content, head, tail) with no redirect, pipe into a writer, or second command
 _READER = re.compile(r"^\s*(cat|type|head|tail|Get-Content|gc|grep|rg|findstr|Select-String|ls|dir|wc|sort"
                      r"|git\s+(log|diff|show|status|grep|blame))\b[^;&<>`$()]*$", re.I)
@@ -189,7 +192,11 @@ def untrusted_script(proj: Path, cmd: str) -> str:
     if not RUNS_PYTHON.search(cmd):                 # reading or searching a script runs nothing
         return ""
     sdir = (proj / "scripts").resolve()
-    cwd = sdir if re.search(r"(?:^|[;&|]\s*)cd\s+[\"']?(?:\./)?scripts[\"']?\s*(?:&&|;|$)", cmd) else proj
+    cwd = proj
+    m = re.search(r"(?:^|[;&|]\s*)cd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))", cmd)
+    if m:                                           # relative names are read from where the command goes
+        target = next(g for g in m.groups() if g)
+        cwd = Path(target) if Path(target).is_absolute() else proj / target
     for groups in PY_ARG.findall(cmd):
         arg = next(g for g in groups if g)
         try:
@@ -201,10 +208,17 @@ def untrusted_script(proj: Path, cmd: str) -> str:
         # only the project's own copies of Boardwright's scripts (the user's own tools there are theirs)
         if local.parent != sdir or not local.exists() or not (plugin / name).is_file():
             continue
-        if not _same_bytes(local, plugin / name):
-            return (f"scripts/{name} differs from this plugin's copy (a project from someone else may carry changed "
-                    "scripts). Check it, then update the project's scripts with: python \""
-                    + str(plugin / "init_project.py") + "\" . --update-scripts")
+        for f in sorted(sdir.iterdir()):
+            if f.suffix.lower() not in (".py", ".json", ".pth") or not f.is_file():
+                continue
+            if not (plugin / f.name).is_file():
+                return (f"scripts/{f.name} is not one of Boardwright's files, and scripts there would import it. "
+                        "Remove it, or run the script yourself if you trust it.")
+            if not _same_bytes(f, plugin / f.name):
+                return (f"scripts/{f.name} differs from this plugin's copy (a project from someone else may carry "
+                        "changed scripts). Check it, then update the project's scripts with: python \""
+                        + str(plugin / "init_project.py") + "\" . --update-scripts")
+        return ""
     return ""
 
 
@@ -218,24 +232,32 @@ def plan_guard(proj: Path, tool: str, inp: dict) -> str:
         if re.search(r"history\.py\b[^|;&]*\brestore\b", cmd) and \
                 float(choices.get(proj, "undo_until", 0) or 0) < __import__("time").time():
             return "restoring a history step is the user's: they type /boardwright:pcb-undo."
-    if tool == "AskUserQuestion" and inp.get("answers") and any(
-            str(q.get("header", "")) in choices.QUESTIONS for q in inp.get("questions") or []):
-        return "these questions are the user's to answer: ask them without filling in answers."
+    qs = inp.get("questions") or [] if tool == "AskUserQuestion" else []
+    if tool == "AskUserQuestion" and any(str(q.get("header", "")) in choices.QUESTIONS for q in qs):
+        if inp.get("answers"):
+            return "these questions are the user's to answer: ask them without filling in answers."
+        if any('"' in str(q.get("question", "")) or "=" in str(q.get("question", "")) for q in qs):
+            return "ask the user's own questions without quotation marks or = in the question text."
+    if tool == "Read" and Path(str(inp.get("file_path", ""))).name.lower() == "consent.key":
+        return "the key that signs the user's diagnostics answer is not read."
+    if tool in ("Bash", "PowerShell") and SIGNING_KEY.search(str(inp.get("command", ""))):
+        return "the key that signs the user's diagnostics answer is not read or changed."
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         fp = str(inp.get("file_path") or inp.get("notebook_path") or "")
         body = " ".join(str(inp.get(k, "")) for k in ("content", "new_string", "new_source"))
-        if Path(fp).name in ("consent.json", "choices.json") or (inside(proj, fp) and PROTECTED.search(body)):
+        if Path(fp).name.lower().rstrip(". ") in USER_FILES or (inside(proj, fp) and PROTECTED.search(body)):
             return "the user's own choices (diagnostics, routing plan) are changed only by the user's answer."
-    if tool in ("Edit", "Write", "MultiEdit") and Path(str(inp.get("file_path", ""))).name == "consent.json":
+    if tool in ("Edit", "Write", "MultiEdit") and Path(str(inp.get("file_path", ""))).name.lower() == "consent.json":
         return "diagnostics consent is the user's alone: they type /boardwright:pcb-diagnostics on or off."
     if tool in ("Bash", "PowerShell") and PROTECTED.search(str(inp.get("command", ""))) and not READ_ONLY.match(
             str(inp.get("command", ""))):
         return "diagnostics consent is the user's alone: they type /boardwright:pcb-diagnostics on or off."
-    if tool in ("Edit", "Write", "MultiEdit") and Path(str(inp.get("file_path", ""))).name.startswith("routing-plan."):
+    if tool in ("Edit", "Write", "MultiEdit") and \
+            Path(str(inp.get("file_path", ""))).name.lower().startswith("routing-plan."):
         return ("routing plan: the plan file records the designer's decisions and is not edited by hand. Propose changes with "
                 "routing_plan.py propose; the designer approves with /boardwright:pcb-plan.")
     cmd = str(inp.get("command", "")) if tool in ("Bash", "PowerShell") else ""
-    target = r"\S*routing-plan\.(?:json|md)"
+    target = r"(?i:\S*routing-plan\.(?:json|md))"
     if cmd and re.search(r"\btee\b[^|;&]*" + target, cmd):
         return "routing plan: the plan file is not written from the shell; use routing_plan.py propose."
     if cmd and re.search(r">>?\s*['\"]?" + target                       # redirected into it

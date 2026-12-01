@@ -20,7 +20,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-LOG = Path(tempfile.gettempdir()) / "boardwright_launcher.log"
+def _log_dir() -> Path:
+    """Windows' TEMP is per user; elsewhere a folder only this user can write, not the shared /tmp."""
+    if os.name == "nt":
+        return Path(tempfile.gettempdir())
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    d = Path(base) / "boardwright" if base and Path(base).is_dir() else Path.home() / ".cache" / "boardwright"
+    try:
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        return Path(tempfile.gettempdir())
+    return d
+
+
+LOG = _log_dir() / "boardwright_launcher.log"
 
 
 def log(msg: str) -> None:
@@ -142,7 +155,7 @@ def project_from_window_title() -> str | None:
 
 def imports_wx(py: str) -> bool:
     try:
-        return subprocess.run([py, "-c", "import wx"], capture_output=True, timeout=30,
+        return subprocess.run([py, "-I", "-c", "import wx"], capture_output=True, timeout=30, cwd=str(HERE),
                               stdin=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

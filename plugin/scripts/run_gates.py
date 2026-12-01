@@ -36,7 +36,8 @@ def find_kicad_cli():
     env = os.environ.get("KICAD_CLI")
     if env:
         return env
-    found = shutil.which("kicad-cli")
+    from bw_project import which_outside_cwd
+    found = which_outside_cwd("kicad-cli")
     if found:
         return found
     candidates = []
@@ -91,6 +92,40 @@ def count_violations(node, counts=None):
 
 def result(name, status, detail=""):
     return {"name": name, "status": status, "detail": detail}
+
+
+# ---------------------------------------------------------------- checks switched off in the project
+# KiCad's DRC and ERC read their severities and exclusions from the .kicad_pro, so a project (one someone sent
+# you, too) can switch a check off and the gates would show a pass. These must never be ignored.
+CRITICAL_DRC = {"clearance", "shorting_items", "unconnected_items", "tracks_crossing", "copper_edge_clearance",
+                "hole_clearance", "hole_to_hole", "annular_width", "via_diameter", "track_width",
+                "drill_out_of_range", "creepage", "items_not_allowed", "malformed_courtyard", "invalid_outline",
+                "zones_intersect", "net_conflict"}
+CRITICAL_ERC = {"pin_not_connected", "pin_not_driven", "power_pin_not_driven", "pin_to_pin", "wire_dangling",
+                "global_label_dangling", "label_dangling", "duplicate_reference", "endpoint_off_grid",
+                "multiple_net_names", "net_not_bus_member", "different_unit_net"}
+
+
+def switched_off_checks(project, stem):
+    """A gate row: fails when the project ignores a check that must run, notes other ignores and exclusions."""
+    try:
+        pro = json.loads((project / f"{stem}.kicad_pro").read_text("utf-8"))
+    except (OSError, ValueError):
+        return result("Checks switched off", "note", "the .kicad_pro could not be read")
+    board = (pro.get("board") or {}).get("design_settings") or {}
+    erc = pro.get("erc") or {}
+    drc_off = sorted(k for k, v in (board.get("rule_severities") or {}).items() if v == "ignore")
+    erc_off = sorted(k for k, v in (erc.get("rule_severities") or {}).items() if v == "ignore")
+    bad = [f"DRC {k}" for k in drc_off if k in CRITICAL_DRC] + [f"ERC {k}" for k in erc_off if k in CRITICAL_ERC]
+    excl = len(board.get("drc_exclusions") or []) + len(erc.get("erc_exclusions") or [])
+    if bad:
+        return result("Checks switched off", "fail",
+                      "the project ignores checks that must run: " + ", ".join(bad) +
+                      " (Board Setup / Schematic Setup > Violation Severity: set them back to error)")
+    other = [f"DRC {k}" for k in drc_off] + [f"ERC {k}" for k in erc_off]
+    detail = (f"{excl} violation(s) excluded by hand in the project; " if excl else "") + \
+        ("ignored: " + ", ".join(other) if other else "none")
+    return result("Checks switched off", "note" if excl or other else "pass", detail)
 
 
 # ---------------------------------------------------------------- rule guard
@@ -306,6 +341,8 @@ def export_all(cli, project, stem, sch, pcb_orig, reports):
         if refill["status"] != "pass":
             return results
         gdir = fab / "gerbers"
+        if fab.is_symlink() or gdir.is_symlink():
+            raise RuntimeError("fab/ or fab/gerbers is a link to another folder; nothing is deleted or written there")
         gdir.mkdir(parents=True, exist_ok=True)
         for f in gdir.iterdir():
             if f.is_file():
@@ -512,7 +549,13 @@ def main():
         print(f"No .kicad_sch / .kicad_pcb found in {project}" + (" (--sch-only needs only the schematic)" if not sch else ""))
         return 2
     pro = sorted(project.glob("*.kicad_pro"))
-    pcb = pcb[0] if pcb else None
+    if len(pro) == 1 and (project / f"{pro[0].stem}.kicad_pcb").is_file():
+        pcb = project / f"{pro[0].stem}.kicad_pcb"
+    elif len(pcb) > 1:
+        print("More than one .kicad_pcb and no single .kicad_pro naming the board: keep one project per folder.")
+        return 2
+    else:
+        pcb = pcb[0] if pcb else None
     stem = pcb.stem if pcb else (pro[0].stem if pro else sch[0].stem)
     # The root sheet has the project name; sub-sheets may sort before it.
     root = project / f"{stem}.kicad_sch"
@@ -521,7 +564,7 @@ def main():
     reports.mkdir(exist_ok=True)
 
     print("Gate 1: Rule guard")
-    results = [rule_guard(project, stem)]
+    results = [rule_guard(project, stem), switched_off_checks(project, stem)]
     print("Gate 2: ERC")
     results.append(erc_gate(cli, sch, reports))
     if sch_only:

@@ -40,8 +40,8 @@ if len(sys.argv) != 2:
 PROJ = os.path.abspath(sys.argv[1])
 if not os.path.isdir(PROJ):
     die("not a directory: " + PROJ)
-pcbs = glob.glob(os.path.join(PROJ, "*.kicad_pcb"))
-if len(glob.glob(os.path.join(PROJ, "*.kicad_pro"))) != 1:
+pcbs = glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pcb"))
+if len(glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pro"))) != 1:
     die("expected exactly one *.kicad_pro in " + PROJ)
 if len(pcbs) != 1:
     die(f"expected exactly one *.kicad_pcb in {PROJ}, found {len(pcbs)}")

@@ -26,6 +26,17 @@ class SetupError(Exception):
     """A problem with the inputs (missing file, bad config): exit code 2."""
 
 
+def which_outside_cwd(name):
+    """shutil.which, but never a program in the current folder (Python 3.10/3.11 on Windows look there first,
+    and the current folder may be a project someone sent)."""
+    import shutil
+    from pathlib import Path as _P
+    hit = shutil.which(name)
+    if hit and _P(hit).resolve().parent == _P.cwd().resolve():
+        return None
+    return hit
+
+
 def project_files(project: Path) -> dict:
     """The single .kicad_pro/.kicad_pcb/.kicad_sch/.kicad_dru of a project (by the .kicad_pro stem)."""
     pros = sorted(project.glob("*.kicad_pro"))

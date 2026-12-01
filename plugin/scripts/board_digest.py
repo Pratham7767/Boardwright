@@ -68,10 +68,10 @@ try:
 except ValueError:
     usage()
 
-pcbs = glob.glob(os.path.join(PROJ, "*.kicad_pcb"))
+pcbs = glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pcb"))
 if len(pcbs) != 1:
     die(f"expected exactly one *.kicad_pcb in {PROJ}, found {len(pcbs)}")
-pros = glob.glob(os.path.join(PROJ, "*.kicad_pro"))
+pros = glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pro"))
 
 if __name__ == "__main__":
     sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))

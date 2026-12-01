@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import sys
 import time
@@ -229,11 +230,12 @@ def main(argv: list) -> int:
     except (SetupError, Exception) as exc:
         print(f"lifecycle_check: setup problem: {exc}")
         return 2
-    cache_path = project / "reports" / "lifecycle-cache.json"
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    cache_path = Path(base) / "Boardwright" / "lifecycle-cache.json"
     cache = load_cache(cache_path)
     rows = run(parts, cache, date.today(), refresh, offline)
     if not offline:
-        cache_path.parent.mkdir(exist_ok=True)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(cache, indent=1) + "\n", "utf-8")
     bad = [r for r in rows if r["status"] in ("eol", "nrnd")]
     unv = [r for r in rows if r["status"] == "unverified"]

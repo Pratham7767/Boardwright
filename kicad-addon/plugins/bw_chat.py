@@ -799,16 +799,21 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
         def ensure_session(self) -> bool:
             if self.session and self.session.alive:
                 return True
+            if not getattr(self, "said_folder", False):
+                self.said_folder = True
+                self.line("Working in " + self.project, "dim")
             ch = self.checks
             pl = ch["plugin"]
             use_bundle = ch["bundle"] and not (pl and pl["installed"] and not pl.get("older"))
             # the KiCad editing tools only when they are needed (they double the tokens of every question)
             self.session_kicad = core.kicad_tools_wanted(self.project, self.kicad_tools)
-            lean = None
+            lean = full = None
             if not self.session_kicad:
                 root = core.bundle_dir() / "plugin" if ch["bundle"] else None
                 lean = core.lean_mcp_config(root)
                 self.session_kicad = lean is None          # no plugin copy to point at: load everything
+            if lean is None and ch["bundle"]:
+                full = core.full_mcp_config(core.bundle_dir() / "plugin")
             if self.backend == "codex":
                 if not (ch.get("codex") or {}).get("path"):
                     self.line("ChatGPT (Codex CLI) is not set up: see Setup checks.", "bad")
@@ -829,7 +834,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 return True
             argv = core.build_argv(ch["claude"]["path"], self.mode, resume=self.resume_id,
                                    plugin_dir=str(core.bundle_dir() / "plugin") if use_bundle else None,
-                                   model=self.model_key, lean_mcp=lean)
+                                   model=self.model_key, lean_mcp=lean, full_mcp=full)
             sess = core.ClaudeSession(argv, self.project,
                                       lambda k, p, s=None: wx.CallAfter(self.on_event, sess, k, p),
                                       extra_env=core.omniroute_env() if self.omni else None)

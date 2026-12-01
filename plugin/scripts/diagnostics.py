@@ -151,7 +151,7 @@ def redact(text) -> str:
 
 
 def short(text, n: int = ERR_MAX) -> str:
-    return redact(text)[:n]
+    return redact(str(text or "")[:max(n * 4, 2000)])[:n]   # bounded input: the patterns are not linear
 
 
 # ------------------------------------------------------------------ files, consent
@@ -892,7 +892,10 @@ def cmd_report(proj) -> Path:
     d = diag_dir(proj, True)
     _write_json(d / "report.json", R)
     summary = kept_summary(d / "report.md")
-    (d / "report.md").write_text("\n".join(render_md(R, summary)).rstrip() + "\n", "utf-8")
+    rp = d / "report.md"
+    tmp = rp.with_name(rp.name + ".tmp")
+    tmp.write_text("\n".join(render_md(R, summary)).rstrip() + "\n", "utf-8")
+    os.replace(tmp, rp)                           # replaces a link instead of writing through it
     return d / "report.md"
 
 

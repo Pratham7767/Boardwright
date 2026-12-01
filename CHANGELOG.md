@@ -9,6 +9,14 @@
 - When Claude or ChatGPT reports a usage limit, the chat window asks: switch to the other AI, use OmniRoute (other providers through a gateway on your computer; lower quality, and said so), or wait for the reset. Nothing switches by itself.
 - `boardwright setup-omniroute` (or the chat window) installs a pinned OmniRoute and starts it; its key is kept only in your own settings folder.
 
+**Security and fixes** (from a deep review of the whole code base)
+- Opening a project someone sent you runs none of its code: a project's `scripts/` folder runs only if every file in it is the plugin's own (a changed helper module or a module named like a standard one is refused); the chat window always pins its tool servers, so a project's `.mcp.json` starts nothing; Codex runs with Boardwright's tools only; project notes are read as notes, not orders.
+- The user's own decisions: protected file names are matched whatever their capitals; the key that signs the diagnostics answer is never read; an answer cannot be forged inside another question's text.
+- The routing engine writes the board only if nobody changed it while it ran, and writes it atomically; its Freerouting runs share free memory across variants.
+- Gates: a project that switches off a check that must run (clearance, shorts, unconnected items ...) fails the new "Checks switched off" row; the gates use the project's own board, never another `.kicad_pcb`; a safety setup that cannot be read protects every net.
+- The part-lifecycle cache is kept in your own cache folder, not in the project; links to folders outside the project are refused for `.boardwright/` and `fab/gerbers/`; history skips linked files, handles very large projects and never runs git filters or textconv programs.
+- Add-on and installers: the chat shows the folder it works in; temporary files and the window lock live in a per-user folder; the Linux one-line installer no longer mistakes the current folder for a clone; the add-on download goes to a fresh private folder.
+
 **Repository**
 - Tidier layout: maintainer notes in `docs/dev/`, a document index, `SECURITY.md` and `CONTRIBUTING.md`; a new README with pictures.
 

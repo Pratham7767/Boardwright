@@ -5,7 +5,6 @@ Usage:  python doctor.py [project_dir]
 Prints a table (check | status | detail | how to fix); exit 0 if no FAIL, else 1.
 """
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +18,7 @@ for _s in (sys.stdout, sys.stderr):
             pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bw_project import which_outside_cwd  # noqa: E402
 from run_gates import find_kicad_cli  # noqa: E402
 
 rows = []
@@ -79,10 +79,10 @@ def main():
     hints = {"git": "Install Git from https://git-scm.com",
              "uv": "Install uv from https://docs.astral.sh/uv"}
     for tool in ("git", "uv"):
-        w = shutil.which(tool)
+        w = which_outside_cwd(tool)
         add(f"{tool} on PATH", "ok" if w else "warn", w or "not found", "" if w else hints[tool])
 
-    kb = shutil.which("kicad-buddy")
+    kb = which_outside_cwd("kicad-buddy")
     if not kb:
         add("kicad-buddy on PATH", "FAIL", "not found", BUDDY_HINT)
         add("KiCad API connection", "warn", "skipped (kicad-buddy missing)", BUDDY_HINT)

@@ -55,6 +55,8 @@ IDENT = {"GIT_AUTHOR_NAME": "Boardwright", "GIT_AUTHOR_EMAIL": "boardwright@loca
 def own_dir(proj: Path) -> Path:
     """.boardwright/ with a .gitignore of '*', so its contents never end up in the user's own commits."""
     d = proj / ".boardwright"
+    if d.is_symlink():
+        raise OSError(f"{d} is a link to another folder; Boardwright keeps its files only inside the project")
     d.mkdir(exist_ok=True)
     gi = d / ".gitignore"
     if not gi.exists():
@@ -74,7 +76,7 @@ def design_files(proj: Path) -> list:
         for f in files:
             if f.startswith("~") or f.startswith("_autosave") or f.endswith(".lck"):
                 continue
-            if f.endswith(DESIGN_EXT) or f in DESIGN_NAMES:
+            if (f.endswith(DESIGN_EXT) or f in DESIGN_NAMES) and not (Path(root) / f).is_symlink():
                 out.append(Path(root) / f)
     return sorted(out)
 
@@ -221,7 +223,8 @@ class Store:
             rels = [self.rel(f) for f in files]
             # Stored byte for byte (--no-filters): git's line-ending and attribute conversions would make a
             # restore differ from the file that was saved.
-            shas = self.git("hash-object", "-w", "--no-filters", "--", *[str(f) for f in files]).split()
+            shas = self.git("hash-object", "-w", "--no-filters", "--stdin-paths",
+                            stdin=("\n".join(str(f) for f in files) + "\n")).split()
             if not shas or len(shas) != len(rels):
                 return None
             info = "".join(f"100644 {sha}\t{rel}\n" for sha, rel in zip(shas, rels))
@@ -316,7 +319,7 @@ def cmd_restore(store: Store, args):
         return 1
     before = store.snap(f"before restore to step {args[0]}")
     for r in rels:
-        data = store.git("show", f"{c}:{r}", binary=True)
+        data = store.git("cat-file", "blob", f"{c}:{r}", binary=True)
         p = store.top / r
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
@@ -342,7 +345,9 @@ def cmd_stage_commit(store: Store, args):
     reports = store.proj / "reports"
     if reports.is_dir():
         paths.append(store.rel(reports))
-    env = dict(os.environ)
+    # attributes are read from the empty tree (git 2.40+), so a filter named in a .gitattributes cannot run a
+    # program when the files are added; older git ignores the variable
+    env = dict(os.environ, GIT_ATTR_SOURCE="4b825dc642cb6eb9a060e54bf8d69288fbee4904")
     r = subprocess.run(["git", *Store.SAFE, "-C", str(store.top), "add", "--", *paths], capture_output=True, text=True,
                        env=env)
     if r.returncode:
@@ -371,7 +376,9 @@ def lock_read(proj: Path) -> dict | None:
         d = json.loads(p.read_text("utf-8"))
     except (OSError, ValueError):
         return None
-    if time.time() - d.get("at", 0) > LOCK_STALE_S:
+    if not isinstance(d, dict) or not isinstance(d.get("at"), (int, float)) or d["at"] > time.time() + 60:
+        return None
+    if time.time() - d["at"] > LOCK_STALE_S:
         return None
     return d
 
