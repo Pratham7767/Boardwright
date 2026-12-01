@@ -9,6 +9,8 @@ USAGE = f"""boardwright {__version__}
 
   boardwright-mcp                     the MCP server (stdio); register it with your MCP client
   boardwright setup-engine            install the routing engine tools (Freerouting, Java, KiCadRoutingTools)
+  boardwright setup-codex             register Boardwright's tools with OpenAI's Codex CLI (ChatGPT)
+  boardwright setup-omniroute         install and start OmniRoute, a local gateway to other AI providers
   boardwright new <folder> [--name N] start a Boardwright project folder
   boardwright doctor [<folder>]       check KiCad, the engine and a project
   boardwright path                    print where the plugin files are (scripts, skills, templates)
@@ -46,6 +48,30 @@ def main(argv=None) -> int:
             run = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", _script("setup_engine.ps1")]
         else:
             run = ["bash", _script("setup_engine.sh")]
+        return subprocess.call(run + a)
+    if cmd == "setup-codex":
+        import shutil
+        codex = shutil.which("codex")
+        if not codex:
+            print("Codex CLI is not installed. Install it with:  npm install -g @openai/codex\n"
+                  "then sign in with:  codex login   and run this again.")
+            return 2
+        # a lasting command: an installed boardwright-mcp, else the pinned release through uvx (a uvx cache path
+        # can be cleaned away)
+        server = shutil.which("boardwright-mcp")
+        target = [server] if server else ["uvx", "--from",
+                                          f"git+https://github.com/Pratham7767/Boardwright@v{__version__}",
+                                          "boardwright-mcp"]
+        rc = subprocess.call([codex, "mcp", "add", "boardwright", "--", *target])
+        if rc == 0:
+            print("Boardwright's tools are registered with Codex. In a Boardwright project folder run  codex  and "
+                  "ask, for example, 'where does this board stand?'. Codex reads the project's AGENTS.md.")
+        return rc
+    if cmd == "setup-omniroute":
+        if os.name == "nt":
+            run = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", _script("setup_omniroute.ps1")]
+        else:
+            run = ["bash", _script("setup_omniroute.sh")]
         return subprocess.call(run + a)
     if cmd == "new":
         return subprocess.call([sys.executable, _script("init_project.py"), *a])

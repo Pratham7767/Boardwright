@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 (2026-12-01)
+**Claude or ChatGPT**
+- The KiCad chat window runs Claude (Claude Code) or ChatGPT (OpenAI's Codex CLI, with your ChatGPT plan or API key): menu → AI. With ChatGPT the Ask and Plan modes are read-only (Codex cannot ask before each change): its sandbox is read-only and Boardwright's MCP server refuses board changes (`BOARDWRIGHT_MCP_READONLY`).
+- `boardwright setup-codex` registers Boardwright's tools with Codex CLI for use in a terminal; projects already carry the rules for it in `AGENTS.md`.
+
+**At a plan limit, you choose**
+- When Claude or ChatGPT reports a usage limit, the chat window asks: switch to the other AI, use OmniRoute (other providers through a gateway on your computer; lower quality, and said so), or wait for the reset. Nothing switches by itself.
+- `boardwright setup-omniroute` (or the chat window) installs a pinned OmniRoute and starts it; its key is kept only in your own settings folder.
+
+**Repository**
+- Tidier layout: maintainer notes in `docs/dev/`, a document index, `SECURITY.md` and `CONTRIBUTING.md`; a new README with pictures.
+
 ## 0.8.0 (2026-11-29)
 The first public release since 0.6.1: it also contains everything listed under 0.7.0 below, which was never released on its own.
 

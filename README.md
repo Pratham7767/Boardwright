@@ -38,7 +38,8 @@ It is free and open source. It never orders, uploads or publishes anything for y
 - **A routing engine** that routes the board on your computer, without using tokens, and keeps only copper that passes the checks.
 - **Inside KiCad**: a chat button on the PCB Editor's toolbar, live edits you can watch, and undo for every step.
 - **Cheap models do the work, the strongest one checks it** before a stage counts.
-- **An MCP server** with 15 tools, for Claude Code, Cursor, Claude Desktop or any other MCP client.
+- **Claude or ChatGPT**: Claude Code or OpenAI's Codex CLI, in the terminal or the KiCad chat window. At a plan limit you choose: the other AI, [OmniRoute](docs/INSTALL.md#when-a-plans-limit-is-reached) (other providers, lower quality), or wait for the reset.
+- **An MCP server** with 15 tools, for Claude Code, Codex, Cursor, Claude Desktop or any other MCP client.
 
 <p align="center">
   <img src="docs/img/stages.svg" alt="The eight stages, each ending in a gate" width="100%">
@@ -60,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/Pratham7767/Boardwright/main/instal
 
 The installer asks one question, installs whatever is missing (KiCad, Claude Code, the plugin, the routing engine) from official sources, and asks you to sign in. Last step, in KiCad: **Plugin and Content Manager → Install from File...** and pick the file the installer shows you.
 
-Only want the tools for another MCP client?
+Using ChatGPT? Install [Codex CLI](docs/INSTALL.md#claude-or-chatgpt), sign in, and run `boardwright setup-codex`. Only want the tools for another MCP client?
 
 ```bash
 uvx --from git+https://github.com/Pratham7767/Boardwright@v0.8.0 boardwright-mcp

@@ -266,18 +266,21 @@ def check_helpers() -> list:
     return rows
 
 
-def run_all_checks(override: Optional[str] = None) -> dict:
-    """Everything the Setup panel shows. Slow part is two CLI calls (about 2 s)."""
+def run_all_checks(override: Optional[str] = None, backend: str = "claude") -> dict:
+    """Everything the Setup panel shows. Slow part is two CLI calls (about 2 s). `ready` is for the chosen AI
+    (Claude Code, or ChatGPT through Codex CLI); `ready_claude` and `ready_codex` say which ones could be used."""
     c = check_claude(override)
     res = {"claude": c, "auth": None, "plugin": None, "helpers": check_helpers(),
-           "bundle": bundle_available(), "engine": check_engine()}
+           "bundle": bundle_available(), "engine": check_engine(), "codex": check_codex()}
     if c["ok"]:
         res["auth"] = check_auth(c["path"])
         res["plugin"] = check_plugin(c["path"])
         bv = bundle_version() if res["bundle"] else None
         res["plugin"]["bundle_version"] = bv
         res["plugin"]["older"] = bool(res["plugin"].get("installed") and is_older(res["plugin"].get("version"), bv))
-    res["ready"] = bool(c["ok"] and res["auth"] and res["auth"]["ok"])
+    res["ready_claude"] = bool(c["ok"] and res["auth"] and res["auth"]["ok"])
+    res["ready_codex"] = bool(res["codex"]["ok"] and res["codex"]["auth"] and res["bundle"])
+    res["ready"] = res["ready_codex"] if backend == "codex" else res["ready_claude"]
     return res
 
 
@@ -801,8 +804,10 @@ class ClaudeSession:
     wx.CallAfter). Besides StreamParser's kinds it sends ("exit", code) once.
     """
 
-    def __init__(self, argv: list, cwd: str, emit: Callable[[str, object], None]) -> None:
+    def __init__(self, argv: list, cwd: str, emit: Callable[[str, object], None],
+                 extra_env: Optional[dict] = None) -> None:
         self.argv, self.cwd, self.emit = argv, cwd, emit
+        self.extra_env = extra_env or {}            # OmniRoute's address and key, when the user chose it
         self.parser = StreamParser()
         self.proc: Optional[subprocess.Popen] = None
         self._wlock = threading.Lock()
@@ -820,7 +825,7 @@ class ClaudeSession:
 
     def start(self) -> None:
         self.proc = subprocess.Popen(
-            self.argv, cwd=self.cwd, env=child_env(),
+            self.argv, cwd=self.cwd, env=dict(child_env(), **self.extra_env),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=NO_WINDOW, start_new_session=(os.name != "nt"))   # own group: Stop kills its tools too
         threading.Thread(target=self._read, name="claude-reader", daemon=True).start()
@@ -919,6 +924,312 @@ class ClaudeSession:
             proc.wait(timeout=3)
         except Exception:
             self.kill()
+
+
+# --------------------------------------------------------------------------
+# ChatGPT through OpenAI's Codex CLI (the user's own ChatGPT plan or API key)
+# --------------------------------------------------------------------------
+
+BACKENDS = {"claude": "Claude (Claude Code)", "codex": "ChatGPT (Codex CLI)"}
+DEFAULT_BACKEND = "claude"
+CODEX_INSTALL = "npm install -g @openai/codex"
+
+
+def backend_name(backend: str, omni: bool = False) -> str:
+    """The speaker's name in the transcript."""
+    name = "ChatGPT" if backend == "codex" else "Claude"
+    return name + (" via OmniRoute" if omni else "")
+
+
+def find_codex(override: Optional[str] = None) -> Optional[str]:
+    for cand in (override, os.environ.get("BOARDWRIGHT_CODEX")):
+        if cand:
+            if Path(cand).is_file():
+                return str(cand)
+            hit = shutil.which(cand)
+            if hit:
+                return hit
+    hit = shutil.which("codex")
+    if hit:
+        return hit
+    if os.environ.get("APPDATA"):
+        for name in ("codex.cmd", "codex.exe", "codex"):
+            p = Path(os.environ["APPDATA"]) / "npm" / name
+            if p.is_file():
+                return str(p)
+    return None
+
+
+def check_codex() -> dict:
+    """Codex CLI installed, and signed in (`codex login status`: ChatGPT plan or API key)."""
+    path = find_codex()
+    if not path:
+        return {"ok": False, "path": None, "version": None, "auth": False}
+    code, out, err = run_quiet([path, "--version"], timeout=30)
+    ver = (out or err).strip().splitlines()[0] if (out or err).strip() else None
+    code2, out2, err2 = run_quiet([path, "login", "status"], timeout=30)
+    signed = code2 == 0 and "logged in" in (out2 + err2).lower()
+    return {"ok": code == 0, "path": path, "version": ver, "auth": signed}
+
+
+def _toml(v) -> str:
+    """A TOML value for `codex -c key=value` (JSON strings and arrays are valid TOML)."""
+    return json.dumps(v, ensure_ascii=False)
+
+
+def codex_argv(codex: str, mode: str = DEFAULT_MODE, thread_id: Optional[str] = None,
+               model: Optional[str] = None, omni: bool = False) -> list:
+    """Command line of one ChatGPT turn: `codex exec --json`, the prompt on stdin. Codex in this mode cannot ask
+    before each action, so the chat's Ask and Plan modes run read-only (sandbox, and Boardwright's tools refuse
+    board changes) and only 'Auto-accept file edits' may change files in the project folder."""
+    argv = [codex, "exec"] + (["resume", thread_id] if thread_id else []) + [
+        "--json", "--skip-git-repo-check",
+        "-c", "sandbox_mode=" + _toml("workspace-write" if mode == "edits" else "read-only"),
+        "-c", "approval_policy=" + _toml("never")]
+    scripts = plugin_scripts()
+    if scripts and (scripts / "bw_mcp.py").is_file():
+        argv += ["-c", "mcp_servers.boardwright.command=" + _toml(sys.executable),
+                 "-c", "mcp_servers.boardwright.args=" + _toml([str(scripts / "bw_mcp.py")])]
+        if mode != "edits":
+            argv += ["-c", 'mcp_servers.boardwright.env={"BOARDWRIGHT_MCP_READONLY"="1"}']
+    if omni:
+        argv += ["-c", 'model_provider="omniroute"',
+                 "-c", 'model_providers.omniroute.name="OmniRoute"',
+                 "-c", "model_providers.omniroute.base_url=" + _toml(OMNIROUTE_URL + "/v1"),
+                 "-c", 'model_providers.omniroute.env_key="OMNIROUTE_API_KEY"',
+                 "-c", 'model_providers.omniroute.wire_api="chat"']
+    if model:
+        argv += ["-m", model]
+    return argv + ["-"]
+
+
+CODEX_NOTE = ("[Boardwright chat window, opened from KiCad's PCB Editor] Use the boardwright MCP tools for this KiCad "
+              "project. Keep answers short and plain. Never order, upload or publish anything. Read AGENTS.md and "
+              "PROJECT.md in this folder first if they exist.\n\n")
+
+
+class CodexSession:
+    """One ChatGPT chat through Codex CLI, with the same interface as ClaudeSession: one `codex exec` process per
+    message, the next one resuming the same thread. Emits init / text / tool / tool_error / result / exit."""
+
+    def __init__(self, codex: str, cwd: str, emit: Callable[[str, object], None], mode: str = DEFAULT_MODE,
+                 thread_id: Optional[str] = None, model: Optional[str] = None, omni: bool = False) -> None:
+        self.codex, self.cwd, self.emit, self.mode = codex, cwd, emit, mode
+        self.thread_id, self.model, self.omni = thread_id, model, omni
+        self.proc: Optional[subprocess.Popen] = None
+        self.busy = False
+        self.killed = False
+        self.closed = False
+        self._seen: set = set()
+
+    @property
+    def session_id(self) -> Optional[str]:
+        return self.thread_id
+
+    @property
+    def alive(self) -> bool:
+        return not self.closed
+
+    def start(self) -> None:
+        self.emit("init", {"session_id": self.thread_id, "model": self.model or "ChatGPT (Codex)",
+                           "mcp": [], "plugins": []})
+
+    def send(self, text: str) -> bool:
+        if self.busy or self.closed:
+            return False
+        env = child_env()
+        if self.omni:
+            env["OMNIROUTE_API_KEY"] = omniroute_key() or ""
+        argv = codex_argv(self.codex, self.mode, self.thread_id, self.model, self.omni)
+        prompt = (CODEX_NOTE if not self.thread_id else "") + text
+        try:
+            self.proc = subprocess.Popen(argv, cwd=self.cwd, env=env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         creationflags=NO_WINDOW, start_new_session=(os.name != "nt"))
+        except OSError as exc:
+            self.emit("raw", f"could not start Codex: {exc}")
+            return False
+        self.busy, self.killed = True, False
+        threading.Thread(target=self._run, args=(self.proc, prompt), name="codex-reader", daemon=True).start()
+        return True
+
+    def _run(self, proc, prompt: str) -> None:
+        err: list = []
+        threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True).start()
+        try:
+            proc.stdin.write(prompt.encode("utf-8"))
+            proc.stdin.close()
+        except OSError:
+            pass
+        done = False
+        try:
+            for raw in proc.stdout:
+                for kind, payload in self.parse(raw.decode("utf-8", errors="replace")):
+                    if kind == "result":
+                        done = True
+                        self.busy = False
+                    self.emit(kind, payload)
+        except Exception as exc:
+            self.emit("raw", f"reader stopped: {type(exc).__name__}: {exc}")
+        code = proc.wait()
+        if not done:
+            text = "Stopped." if self.killed else (
+                b"".join(err).decode("utf-8", errors="replace").strip()[-600:] or f"Codex ended (exit code {code})")
+            self.busy = False
+            self.emit("result", self._result(True, text, {}))
+
+    def _result(self, is_err: bool, text: str, usage: dict) -> dict:
+        return {"is_error": is_err, "text": text, "subtype": None, "cost": None,
+                "tokens_in": int(usage.get("input_tokens") or 0), "tokens_out": int(usage.get("output_tokens") or 0),
+                "duration_ms": None, "auth": is_err and looks_like_auth_error(text)}
+
+    def parse(self, line: str) -> list:
+        line = line.strip()
+        if not line:
+            return []
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return [("raw", line[:400])]
+        if not isinstance(d, dict):
+            return []
+        t, it, out = d.get("type"), d.get("item") or {}, []
+        if t == "thread.started" and d.get("thread_id"):
+            self.thread_id = d["thread_id"]
+        elif t in ("item.started", "item.completed") and isinstance(it, dict):
+            kind, iid = it.get("type"), it.get("id")
+            if kind == "agent_message" and t == "item.completed" and it.get("text"):
+                out.append(("text", it["text"].rstrip() + "\n"))
+            elif kind in ("mcp_tool_call", "command_execution", "file_change", "web_search") and iid not in self._seen:
+                self._seen.add(iid)
+                if kind == "mcp_tool_call":
+                    name = f"mcp__{it.get('server', '?')}__{it.get('tool', '?')}"
+                    summary = tool_summary(name, it.get("arguments"))
+                elif kind == "command_execution":
+                    summary = tool_summary("Shell", {"command": it.get("command") or ""})
+                elif kind == "file_change":
+                    paths = [c.get("path", "?") for c in it.get("changes") or [] if isinstance(c, dict)]
+                    summary = "Edit: " + ", ".join(paths)[:140]
+                else:
+                    summary = tool_summary("Web search", {"query": it.get("query") or ""})
+                out.append(("tool", {"id": iid, "name": kind, "summary": summary, "sub": False}))
+            if t == "item.completed":
+                if kind == "mcp_tool_call" and it.get("error"):
+                    msg = it["error"].get("message") if isinstance(it["error"], dict) else it["error"]
+                    out.append(("tool_error", str(msg)[:200]))
+                elif kind == "command_execution" and it.get("exit_code") not in (0, None):
+                    out.append(("tool_error", f"exit code {it.get('exit_code')}"))
+        elif t == "turn.completed":
+            out.append(("result", self._result(False, "", d.get("usage") or {})))
+        elif t in ("turn.failed", "error"):
+            e = d.get("error") if isinstance(d.get("error"), dict) else {}
+            msg = str(e.get("message") or d.get("message") or "Codex reported an error")
+            out.append(("result", self._result(True, msg, {})))
+        return out
+
+    def interrupt(self) -> None:
+        self.kill_turn()
+
+    def kill_turn(self) -> None:
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return
+        self.killed = True
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10,
+                               creationflags=NO_WINDOW)
+            else:
+                import signal
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def allow(self, request_id: str, tool_input: dict, remember: Optional[list] = None) -> None:
+        pass                                       # Codex in this mode never asks
+
+    def deny(self, request_id: str, message: str = "") -> None:
+        pass
+
+    def kill(self) -> None:
+        self.kill_turn()
+        self.closed = True
+        self.emit("exit", {"code": None, "killed": True})
+
+    def close(self) -> None:
+        self.kill_turn()
+        self.closed = True
+
+
+# --------------------------------------------------------------------------
+# OmniRoute: a local gateway to other AI providers, offered when a plan's limit is reached
+# --------------------------------------------------------------------------
+
+OMNIROUTE_URL = "http://localhost:20128"
+OMNIROUTE_WARNING = ("OmniRoute sends your chat through other AI providers you connect in its dashboard. The "
+                     "answers may be of lower quality than Claude's or ChatGPT's, and those providers' own terms "
+                     "and prices apply.")
+
+
+def omniroute_running(timeout: float = 0.5) -> bool:
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", 20128), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _omniroute_key_path() -> Path:
+    return _settings_path().parent / "omniroute.key"
+
+
+def omniroute_key() -> Optional[str]:
+    """The user's OmniRoute key, kept only in their own settings folder (never in a project or a report)."""
+    try:
+        k = _omniroute_key_path().read_text("utf-8").strip()
+        return k or None
+    except OSError:
+        return None
+
+
+def set_omniroute_key(key: str) -> None:
+    p = _omniroute_key_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(key.strip())
+
+
+def omniroute_env() -> dict:
+    """Environment for Claude Code to talk to OmniRoute instead of Anthropic."""
+    return {"ANTHROPIC_BASE_URL": OMNIROUTE_URL, "ANTHROPIC_AUTH_TOKEN": omniroute_key() or ""}
+
+
+def start_omniroute_setup() -> Optional[str]:
+    """Install (pinned, checksum-checked) and start OmniRoute in a visible terminal. None, or why it could not."""
+    scripts = plugin_scripts()
+    if not scripts:
+        return "The plugin files are not unpacked yet; open a chat first."
+    if os.name == "nt":
+        argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / "setup_omniroute.ps1")]
+    else:
+        argv = ["bash", str(scripts / "setup_omniroute.sh")]
+    return open_in_terminal(argv)
+
+
+def other_backend(backend: str) -> str:
+    return "codex" if backend == "claude" else "claude"
+
+
+def looks_like_limit_any(text: str) -> bool:
+    """A plan or rate limit, in Claude Code's or Codex's words."""
+    t = (text or "").lower()
+    return looks_like_limit(text) or any(w in t for w in (
+        "usage limit", "rate limit", "quota", "too many requests", "429", "try again in", "limit reached"))
 
 
 # --------------------------------------------------------------------------

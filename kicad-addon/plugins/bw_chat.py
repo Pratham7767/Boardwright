@@ -87,6 +87,9 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             saved_mode = core.settings_get("mode")
             if saved_mode in core.MODES and mode == core.DEFAULT_MODE:
                 self.mode = saved_mode
+            saved_backend = core.settings_get("backend")
+            self.backend = saved_backend if saved_backend in core.BACKENDS else core.DEFAULT_BACKEND
+            self.omni = False                          # this window goes through OmniRoute (the user's choice)
             saved_model = core.settings_get("model")
             self.model_key = saved_model if saved_model in core.MODELS else core.DEFAULT_MODEL
             self.cost_seen = 0.0                       # Claude Code reports a running total per process
@@ -414,9 +417,15 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                     it = sub.AppendRadioItem(wx.ID_ANY, text)
                     it.Check(i == current)
                     self.Bind(wx.EVT_MENU, lambda e, i=i: pick(i), it)
+            ai = wx.Menu()
+            radio(ai, list(core.BACKENDS.values()), list(core.BACKENDS).index(self.backend), self.pick_backend)
+            it = ai.AppendCheckItem(wx.ID_ANY, "Through OmniRoute (lower quality)")
+            it.Check(self.omni)
+            self.Bind(wx.EVT_MENU, lambda e: self.toggle_omni(), it)
+            m.AppendSubMenu(ai, "AI")
             mode = wx.Menu()
             radio(mode, [core.MODES[k][0] for k in core.MODES], list(core.MODES).index(self.mode), self.pick_mode)
-            m.AppendSubMenu(mode, "How much Claude may do")
+            m.AppendSubMenu(mode, "How much the AI may do")
             model = wx.Menu()
             radio(model, [core.MODELS[k][0] for k in core.MODELS], list(core.MODELS).index(self.model_key),
                   self.pick_model)
@@ -509,7 +518,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 btn.Hide()
 
             def work() -> None:
-                res = core.run_all_checks(claude_override)
+                res = core.run_all_checks(claude_override, backend=self.backend)
                 wx.CallAfter(self.show_checks, res)
             threading.Thread(target=work, daemon=True).start()
 
@@ -585,6 +594,15 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 self.set_row("engine", "warn", "Routing engine not installed (optional)", "Install engine")
                 notes.append("The routing engine routes most nets for you before Claude steps in, which saves "
                              "time and your Claude plan. 'Install engine' shows what it downloads and asks first.")
+            if self.backend == "codex":
+                cx = res.get("codex") or {}
+                if not cx.get("ok"):
+                    notes.insert(0, "ChatGPT is chosen (menu → AI). Install OpenAI's Codex CLI: open a terminal "
+                                    "and run\n    " + core.CODEX_INSTALL + "\nthen  codex login  (it opens your "
+                                    "browser for your ChatGPT account) and press 'Check again'.")
+                elif not cx.get("auth"):
+                    notes.insert(0, "ChatGPT is chosen (menu → AI). Codex CLI is installed but not signed in: "
+                                    "run  codex login  in a terminal, then press 'Check again'.")
             self.setup_note.SetValue("\n".join(notes))
             self.setup_note.Show(bool(notes))
             self.recheck_btn.Enable()
@@ -762,7 +780,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             elif self.model:
                 bits.append(self.model)
             if self.busy:
-                bits.insert(0, "Claude is working\u2026")
+                bits.insert(0, core.backend_name(self.backend, self.omni) + " is working\u2026")
             elif self.last_turn:
                 bits.append(self.last_turn)
             self.status.SetStatusText("   \u00b7   ".join(bits))
@@ -782,11 +800,20 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 root = core.bundle_dir() / "plugin" if ch["bundle"] else None
                 lean = core.lean_mcp_config(root)
                 self.session_kicad = lean is None          # no plugin copy to point at: load everything
+            if self.backend == "codex":
+                sess = core.CodexSession(ch["codex"]["path"], self.project,
+                                         lambda k, p, s=None: wx.CallAfter(self.on_event, sess, k, p),
+                                         mode=self.mode, thread_id=self.resume_id, omni=self.omni)
+                sess.start()
+                self.session = sess
+                self.cost_seen = 0.0
+                return True
             argv = core.build_argv(ch["claude"]["path"], self.mode, resume=self.resume_id,
                                    plugin_dir=str(core.bundle_dir() / "plugin") if use_bundle else None,
                                    model=self.model_key, lean_mcp=lean)
             sess = core.ClaudeSession(argv, self.project,
-                                      lambda k, p, s=None: wx.CallAfter(self.on_event, sess, k, p))
+                                      lambda k, p, s=None: wx.CallAfter(self.on_event, sess, k, p),
+                                      extra_env=core.omniroute_env() if self.omni else None)
             try:
                 sess.start()
             except OSError as exc:
@@ -816,6 +843,84 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             self.build_welcome()
             self.add("New chat\n\n", "dim")
             self.update_controls()
+
+        def pick_backend(self, i: int) -> None:
+            backend = list(core.BACKENDS)[i]
+            if backend == self.backend:
+                return
+            self.backend = backend
+            core.settings_set("backend", backend)
+            self.drop_session(keep_chat=False)       # a Claude chat cannot continue in ChatGPT, or back
+            self.line("AI: " + core.BACKENDS[backend] + ". Your next message starts a new chat.")
+            if backend == "codex":
+                self.line("ChatGPT cannot ask before each change, so in 'Ask before edits' and 'Plan only' it can "
+                          "read but not change anything; choose 'Auto-accept file edits' to let it edit.", "dim")
+            self.recheck()
+
+        def toggle_omni(self) -> None:
+            if self.omni:
+                self.omni = False
+                self.drop_session(keep_chat=True)
+                self.line("OmniRoute off: back to " + core.backend_name(self.backend) + ".")
+                self.update_controls()
+            else:
+                self.use_omniroute()
+
+        def use_omniroute(self) -> bool:
+            """Switch this window to OmniRoute, after the user agreed to its lower quality. -> switched."""
+            if not core.omniroute_running():
+                q = ("OmniRoute is not running on this computer. Set it up now? A console window installs a "
+                     "private copy of Node.js and OmniRoute (pinned versions, checksums checked) and starts it. "
+                     "Then connect your providers and create a key in its dashboard (" + core.OMNIROUTE_URL + ").")
+                if wx.MessageBox(q, "OmniRoute", wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES:
+                    err = core.start_omniroute_setup()
+                    self.line(err or "OmniRoute is being set up in its own window. When it is ready, choose "
+                                     "menu → AI → Through OmniRoute again.", "bad" if err else "dim")
+                return False
+            if not core.omniroute_key():
+                dlg = wx.PasswordEntryDialog(self, "Paste the key you created in OmniRoute's dashboard "
+                                                   f"({core.OMNIROUTE_URL}). It is kept only in your own settings "
+                                                   "folder.", "OmniRoute key")
+                ok = dlg.ShowModal() == wx.ID_OK and dlg.GetValue().strip()
+                if ok:
+                    core.set_omniroute_key(dlg.GetValue())
+                dlg.Destroy()
+                if not ok:
+                    return False
+            self.omni = True
+            self.drop_session(keep_chat=self.backend == "codex")
+            self.line("Now going through OmniRoute. " + core.OMNIROUTE_WARNING, "warn")
+            self.update_controls()
+            return True
+
+        def offer_limit_choice(self) -> None:
+            """A plan's limit is reached: the user chooses, nothing switches by itself."""
+            other = core.other_backend(self.backend)
+            other_ok = bool(self.checks and self.checks.get("ready_" + other))
+            dlg = wx.MessageDialog(
+                self, core.backend_name(self.backend) + " has reached its usage limit.\n\n"
+                "• Switch to " + core.backend_name(other) + (" (a new chat)." if other_ok else
+                " (not set up yet: see Setup checks).") + "\n"
+                "• Use OmniRoute: other AI providers through your own gateway. " + core.OMNIROUTE_WARNING + "\n"
+                "• Or wait until the limit resets and send again; the chat stays as it is.",
+                "Usage limit reached", wx.YES_NO | wx.CANCEL | wx.ICON_INFORMATION)
+            dlg.SetYesNoCancelLabels("Switch to " + core.backend_name(other), "Use OmniRoute (lower quality)",
+                                     "Wait for the reset")
+            r = dlg.ShowModal()
+            dlg.Destroy()
+            if r == wx.ID_YES:
+                if other_ok:
+                    self.pick_backend(list(core.BACKENDS).index(other))
+                    self.line("Send your last message again to continue with " + core.backend_name(other) + ".")
+                else:
+                    self.setup.Show()
+                    self.pick_backend(list(core.BACKENDS).index(other))
+            elif r == wx.ID_NO:
+                if self.use_omniroute():
+                    self.line("Send your last message again to continue.", "dim")
+            else:
+                self.line("Staying with " + core.backend_name(self.backend) + ". Send again when the limit has "
+                          "reset; the chat carries on.", "dim")
 
         def pick_mode(self, i: int) -> None:
             self.mode = list(core.MODES)[i]
@@ -870,7 +975,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             if self.need_header:
                 self.need_header = False
                 self.fresh_line()
-                self.add("\u25c6 Claude\n", "claude", bold=True)
+                self.add("\u25c6 " + core.backend_name(self.backend, self.omni) + "\n", "claude", bold=True)
 
         def stop(self) -> None:
             if not self.busy:
@@ -915,9 +1020,8 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 self.show_permission()
                 if p["is_error"] and p["text"] and p["text"] not in self.turn_text:
                     self.line(p["text"], "bad")
-                if p["is_error"] and core.looks_like_limit(p["text"]):
-                    self.line("Pick another model in the model menu at the top and send again; "
-                              "the chat carries on.", "dim")
+                if p["is_error"] and core.looks_like_limit_any(p["text"]):
+                    wx.CallAfter(self.offer_limit_choice)
                 if p["auth"]:
                     self.line("Claude Code says you are not signed in. Use 'Sign in' above.", "bad")
                     self.drop_session()

@@ -238,6 +238,11 @@ def resolve_project(args):
 
 def write_call(proj, tool, fn, snap=True):
     """Run FN() -> (text, rc) while holding the edit lock; save a history step afterwards. -> (text, rc, err)."""
+    if os.environ.get("BOARDWRIGHT_MCP_READONLY") == "1":
+        # set by a client that cannot ask the user before each change (the chat window running ChatGPT's Codex
+        # in its Ask or Plan mode): reading and dry runs only
+        return ("refused: this chat is in a read-only mode, so nothing on the board is changed. The user can "
+                "switch the chat to 'Auto-accept file edits', or make the change themselves."), 1, True
     import history
     try:
         other = history.lock_take(proj, WHO, "boardwright MCP " + tool)

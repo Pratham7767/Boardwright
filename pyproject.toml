@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "boardwright"
-version = "0.8.0"
+version = "0.9.0"
 description = "Idea-to-fab-files PCB design in KiCad: an MCP server with gated pipeline checks, safe board edits and a DRC-checked routing engine."
 readme = "README.md"
 license = "MIT"

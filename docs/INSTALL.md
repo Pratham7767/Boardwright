@@ -92,6 +92,36 @@ uvx --from git+https://github.com/Pratham7767/Boardwright@v0.8.0 boardwright set
 
 Without Claude Code you get the 15 tools (status, check, edit, route, engine, export and the rest) but not the slash commands, the hooks that guard your own decisions, or the helper agents.
 
+## Claude or ChatGPT
+
+Boardwright works with **Claude** (Claude Code) and with **ChatGPT** (OpenAI's Codex CLI, signed in with your ChatGPT plan or an OpenAI API key). Use either, or both.
+
+**In the KiCad chat window:** menu (⋯) → **AI** → *Claude* or *ChatGPT (Codex CLI)*. Switching starts a new chat. Codex cannot ask before each change, so with ChatGPT the chat's *Ask before edits* and *Plan only* modes are read-only (it can look, check and explain, but Boardwright refuses board changes), and *Auto-accept file edits* lets it change files in the project folder.
+
+**In a terminal:** install Codex CLI and sign in, then register Boardwright's tools with it once:
+
+```bash
+npm install -g @openai/codex
+```
+```bash
+codex login
+```
+```bash
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright setup-codex
+```
+
+Then run `codex` in a Boardwright project folder. Codex reads the project's `AGENTS.md`, which holds the same rules the Claude skills follow.
+
+### When a plan's limit is reached
+
+The chat window stops and asks; it never switches by itself:
+
+- **Switch to the other AI** (Claude ↔ ChatGPT), if it is set up. This starts a new chat.
+- **Use OmniRoute**, a gateway on your own computer that passes the chat to other AI providers you connect. Answers may be of lower quality, and those providers' terms and prices apply.
+- **Wait for the limit to reset** and send again; the chat stays as it is.
+
+To set up OmniRoute: menu → AI → *Through OmniRoute*, or run `boardwright setup-omniroute`. It installs a private Node.js and OmniRoute (pinned versions, checksums checked) and starts it on `http://localhost:20128`. Connect providers and create a key in its dashboard; the chat window asks for that key once and keeps it only in your own settings folder.
+
 ## The routing engine on its own
 
 If you skipped it during the install, or it did not finish, run it again at any time. It keeps what is already there and correct.

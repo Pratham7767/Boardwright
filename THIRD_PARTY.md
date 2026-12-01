@@ -8,6 +8,8 @@ Boardwright's own code is MIT-licensed (see `LICENSE`). It does **not** include 
 | KiCAD-Buddy 0.1.0 (Michael Burger) | MCP server for the live link to the open KiCad window | MIT | https://github.com/mburger89/KiCAD-Buddy |
 | mcp-server-kicad 0.21.1 | MCP server for schematic editing | GPL-3.0-or-later | https://github.com/ProductOfAmerica/mcp-server-kicad |
 | uv (Astral) | installs and runs the two MCP servers | MIT or Apache-2.0 | https://github.com/astral-sh/uv |
+| Codex CLI (OpenAI) | runs the pipeline with ChatGPT instead of Claude, if the user chooses; each user brings their own account (optional, installed by the user) | Apache-2.0 | https://github.com/openai/codex |
+| OmniRoute | a local gateway to other AI providers, offered when a plan's limit is reached (optional; installed by `setup_omniroute`, pinned) | MIT | https://github.com/cheaper-inference/OmniRoute |
 | Claude Code (Anthropic) | runs the pipeline; each user brings their own account | Anthropic's terms | https://code.claude.com |
 | KiCadRoutingTools 0.24.1 | the routing engine's first router, run in its strict mode (optional; installed by `setup_engine`) | MIT | https://github.com/drandyhaas/KiCadRoutingTools |
 | Freerouting 2.6.0 | the routing engine's second router, run as a separate program through Specctra DSN/SES files (optional; installed by `setup_engine` from its GitHub release) | GPL-3.0 | https://github.com/freerouting/freerouting |

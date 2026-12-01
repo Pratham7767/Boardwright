@@ -38,6 +38,8 @@ Your answer is signed with a key kept in your own user folder (`%LOCALAPPDATA%\B
 
 ## Other programs Boardwright starts
 
+Your chat goes to the AI you chose, under your own account: Anthropic for Claude, OpenAI for ChatGPT (Codex CLI). If you choose OmniRoute at a limit, it goes through OmniRoute on your computer to the providers you connected there, under their terms. Your OmniRoute key is kept only in your own settings folder (`%LOCALAPPDATA%\Boardwright\omniroute.key` on Windows), never in a project or a report.
+
 The routing engine runs Freerouting with its own usage reporting switched off (Freerouting sends usage data by default). The part lifecycle check sends only LCSC part numbers to LCSC, when you run it. The installers download only pinned files checked against published checksums.
 
 ## Where it is kept

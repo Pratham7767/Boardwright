@@ -258,8 +258,61 @@ def test_lean_tools():
     print("ok  KiCad editing tools only when needed (stage rule, switch, lean command line)")
 
 
+def test_codex_and_omniroute():
+    """ChatGPT through Codex CLI, and OmniRoute at a limit (no account needed)."""
+    scripts = ROOT.parent / "plugin" / "scripts"
+    real = core.plugin_scripts
+    core.plugin_scripts = lambda: scripts
+    try:
+        ask = core.codex_argv("codex", "ask")
+        edits = core.codex_argv("codex", "edits", thread_id="t-1")
+        omni = core.codex_argv("codex", "edits", omni=True)
+    finally:
+        core.plugin_scripts = real
+    assert ask[:2] == ["codex", "exec"] and "--json" in ask and ask[-1] == "-", ask
+    assert 'sandbox_mode="read-only"' in ask and any("BOARDWRIGHT_MCP_READONLY" in a for a in ask), ask
+    assert 'sandbox_mode="workspace-write"' in edits and not any("READONLY" in a for a in edits), edits
+    assert edits[2:4] == ["resume", "t-1"], edits
+    assert any("bw_mcp.py" in a for a in ask), ask
+    assert 'model_provider="omniroute"' in omni and any("localhost:20128/v1" in a for a in omni), omni
+    assert "--dangerously-bypass-approvals-and-sandbox" not in ask + edits + omni
+
+    s = core.CodexSession("codex", ".", lambda k, p: None)
+    ev = []
+    for line in ['{"type":"thread.started","thread_id":"th-9"}',
+                 '{"type":"item.started","item":{"id":"i1","type":"mcp_tool_call","server":"boardwright",'
+                 '"tool":"status","arguments":{}}}',
+                 '{"type":"item.completed","item":{"id":"i1","type":"mcp_tool_call","server":"boardwright",'
+                 '"tool":"status","arguments":{},"error":{"message":"boom"}}}',
+                 '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Stage 2."}}',
+                 '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}',
+                 '{"type":"turn.failed","error":{"message":"You have hit your usage limit. Try again in 3 hours."}}',
+                 "not json"]:
+        ev += s.parse(line)
+    kinds = [k for k, _ in ev]
+    assert s.session_id == "th-9"
+    assert kinds == ["tool", "tool_error", "text", "result", "result", "raw"], kinds
+    assert ev[0][1]["summary"].startswith("boardwright"), ev[0]
+    assert ev[3][1]["tokens_in"] == 10 and not ev[3][1]["is_error"]
+    assert ev[4][1]["is_error"] and core.looks_like_limit_any(ev[4][1]["text"])
+    assert not core.looks_like_limit_any("The board has 33 parts.")
+
+    with tempfile.TemporaryDirectory() as d:
+        os.environ["LOCALAPPDATA"] = d
+        os.environ["XDG_CONFIG_HOME"] = d
+        assert core.omniroute_key() is None
+        core.set_omniroute_key("  sk-test-123 \n")
+        assert core.omniroute_key() == "sk-test-123"
+        env = core.omniroute_env()
+        assert env["ANTHROPIC_BASE_URL"] == core.OMNIROUTE_URL and env["ANTHROPIC_AUTH_TOKEN"] == "sk-test-123"
+        assert "sk-test" not in json.dumps(core.settings_get("backend", {}))   # not in the shared settings file
+    assert core.backend_name("codex", True) == "ChatGPT via OmniRoute" and core.other_backend("codex") == "claude"
+    print("ok  ChatGPT (Codex CLI) command line, events, limits; OmniRoute key and environment")
+
+
 if __name__ == "__main__":
     test_parser()
+    test_codex_and_omniroute()
     fake = make_fake()
     test_checks(fake)
     test_session(fake)

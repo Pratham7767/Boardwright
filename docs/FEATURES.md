@@ -80,6 +80,9 @@ The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` read
 - Setup checks with install buttons for the plugin, helpers and routing engine; sign-in is Claude Code's own.
 - Feedback button: text and a redacted report to the clipboard, a GitHub issue page opened; nothing posted by the add-on.
 
+- **Claude or ChatGPT** (`bw_core.py:CodexSession`, `codex_argv`): the chat runs Claude Code or OpenAI's Codex CLI; with Codex the Ask and Plan modes are read-only (sandbox, and `BOARDWRIGHT_MCP_READONLY` makes the MCP server refuse board changes).
+- **At a plan limit** (`bw_chat.py:offer_limit_choice`): the user chooses the other AI, OmniRoute (lower quality, warned), or waiting for the reset; OmniRoute's key stays in the user's own settings folder.
+
 ## 8. Exports
 
 Gerbers, drill, placement, BOM, schematic PDF, JLCPCB BOM and placement files (`run_gates.py`), simulation files IPC-2581/ODB++/STEP (`sim_export.py`), pre-compliance pack (`precompliance_pack.py`), parts register, datasheet index. Files are written only when every gate passes, and nothing is sent or ordered.
@@ -87,7 +90,7 @@ Gerbers, drill, placement, BOM, schematic PDF, JLCPCB BOM and placement files (`
 ## 9. Install and packaging
 
 - Windows and Linux installers (`install/install.ps1`, `install/install.sh`): ask before each change, install what is missing from official sources.
-- pip/uvx package (`pyproject.toml`): `boardwright-mcp` and `boardwright setup-engine | new | doctor | path`.
+- pip/uvx package (`pyproject.toml`): `boardwright-mcp` and `boardwright setup-engine | setup-codex | setup-omniroute | new | doctor | path`.
 - KiCad add-on zip (`kicad-addon/build.py`), Claude Code plugin marketplace (`.claude-plugin/marketplace.json`).
 - CI on Windows and Ubuntu (`.github/workflows/checks.yml`), release workflow (`release.yml`), `tools/check_all.py`.
 
