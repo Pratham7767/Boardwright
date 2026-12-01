@@ -274,7 +274,7 @@ def test_codex_and_omniroute():
     assert 'sandbox_mode="workspace-write"' in edits and not any("READONLY" in a for a in edits), edits
     assert edits[2:4] == ["resume", "t-1"], edits
     assert any("bw_mcp.py" in a for a in ask), ask
-    assert 'model_provider="omniroute"' in omni and any("localhost:20128/v1" in a for a in omni), omni
+    assert 'model_provider="omniroute"' in omni and any("127.0.0.1:20128/v1" in a for a in omni) and "--ignore-user-config" in ask, omni
     assert "--dangerously-bypass-approvals-and-sandbox" not in ask + edits + omni
 
     s = core.CodexSession("codex", ".", lambda k, p: None)

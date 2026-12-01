@@ -615,6 +615,13 @@ def call_tool(name, args):
         text, rc, is_err = setup_new(args)
         text = cap(text.strip() or "(no output)")
         return text + (f"\n[exit {rc}]" if rc else ""), is_err, rc
+    if os.environ.get("BOARDWRIGHT_MCP_READONLY") == "1" and (
+            name == "setup" and args.get("action") != "doctor"
+            or name == "diagnostics" and args.get("action") not in (None, "status")):
+        return ("refused: this chat is in a read-only mode, so nothing is created or written. The user can switch "
+                "the chat to 'Auto-accept file edits', or do it themselves."), True, 1
+    if os.environ.get("BOARDWRIGHT_MCP_READONLY") == "1" and name == "lifecycle":
+        args = dict(args, offline=True, refresh=False)       # read the cache only: no lookups, no cache writes
     proj, err = resolve_project(args)
     if err:
         return err, True, 2

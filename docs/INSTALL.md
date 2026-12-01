@@ -96,7 +96,7 @@ Without Claude Code you get the 15 tools (status, check, edit, route, engine, ex
 
 Boardwright works with **Claude** (Claude Code) and with **ChatGPT** (OpenAI's Codex CLI, signed in with your ChatGPT plan or an OpenAI API key). Use either, or both.
 
-**In the KiCad chat window:** menu (⋯) → **AI** → *Claude* or *ChatGPT (Codex CLI)*. Switching starts a new chat. Codex cannot ask before each change, so with ChatGPT the chat's *Ask before edits* and *Plan only* modes are read-only (it can look, check and explain, but Boardwright refuses board changes), and *Auto-accept file edits* lets it change files in the project folder.
+**In the KiCad chat window:** menu (⋯) → **AI** → *Claude* or *ChatGPT (Codex CLI)*. Switching starts a new chat. Codex cannot ask before each change, so with ChatGPT the chat's *Ask before edits* and *Plan only* modes are read-only (it can look, check and explain, but Boardwright refuses board changes), and *Auto-accept file edits* lets it change files and run commands in the project folder without asking. The chat window starts Codex with Boardwright's tools only: your own Codex settings and other MCP servers are left out, and a project's own `.codex` settings make the window ask first.
 
 **In a terminal:** install Codex CLI and sign in, then register Boardwright's tools with it once:
 
@@ -120,7 +120,7 @@ The chat window stops and asks; it never switches by itself:
 - **Use OmniRoute**, a gateway on your own computer that passes the chat to other AI providers you connect. Answers may be of lower quality, and those providers' terms and prices apply.
 - **Wait for the limit to reset** and send again; the chat stays as it is.
 
-To set up OmniRoute: menu → AI → *Through OmniRoute*, or run `boardwright setup-omniroute`. It installs a private Node.js and OmniRoute (pinned versions, checksums checked) and starts it on `http://localhost:20128`. Connect providers and create a key in its dashboard; the chat window asks for that key once and keeps it only in your own settings folder.
+To set up OmniRoute: menu → AI → *Through OmniRoute*, or run `boardwright setup-omniroute`. It installs a private Node.js (checked against its published checksum) and OmniRoute (a pinned npm version) and starts it on `http://127.0.0.1:20128`. Connect providers and create a key in its dashboard; the chat window asks for that key once and keeps it, as plain text, only in your own settings folder (menu → AI → *Forget my OmniRoute key* removes it). With OmniRoute your own Anthropic or OpenAI key is never passed to it.
 
 ## The routing engine on its own
 

@@ -1,7 +1,7 @@
-# Developer setup: make sure OmniRoute (an AI gateway, https://github.com/cheaper-inference/OmniRoute, MIT) is
-# installed and running on this computer, so Claude Code can keep working on Boardwright through other AI
-# providers when the Claude plan's limit is reached. For people developing Boardwright; the product itself does
-# not need it.
+# Make sure OmniRoute (an AI gateway, https://github.com/cheaper-inference/OmniRoute, MIT) is
+# installed and running on this computer, so the chat can continue through other AI
+# providers when a plan's limit is reached, if the user chooses it (lower quality). Optional;
+# Boardwright works without it.
 #
 #   powershell -ExecutionPolicy Bypass -File plugin\scripts\setup_omniroute.ps1          install if missing, start
 #   powershell -ExecutionPolicy Bypass -File plugin\scripts\setup_omniroute.ps1 -Check   say what is there, change nothing

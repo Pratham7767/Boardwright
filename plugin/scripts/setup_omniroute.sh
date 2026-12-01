@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Developer setup (Linux, macOS): make sure OmniRoute (an AI gateway, https://github.com/cheaper-inference/OmniRoute,
-# MIT) is installed and running, so Claude Code can keep working on Boardwright through other AI providers when
+# MIT) is installed and running, so the chat can continue through other AI providers when
 # the Claude plan's limit is reached. For people developing Boardwright; the product itself does not need it.
 #
 #   bash plugin/scripts/setup_omniroute.sh            install if missing, start

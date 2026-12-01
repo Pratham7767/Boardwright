@@ -968,7 +968,8 @@ def check_codex() -> dict:
     code, out, err = run_quiet([path, "--version"], timeout=30)
     ver = (out or err).strip().splitlines()[0] if (out or err).strip() else None
     code2, out2, err2 = run_quiet([path, "login", "status"], timeout=30)
-    signed = code2 == 0 and "logged in" in (out2 + err2).lower()
+    said = (out2 + err2).lower()
+    signed = code2 == 0 and "logged in" in said and "not logged in" not in said
     return {"ok": code == 0, "path": path, "version": ver, "auth": signed}
 
 
@@ -984,11 +985,14 @@ def codex_argv(codex: str, mode: str = DEFAULT_MODE, thread_id: Optional[str] = 
     board changes) and only 'Auto-accept file edits' may change files in the project folder."""
     argv = [codex, "exec"] + (["resume", thread_id] if thread_id else []) + [
         "--json", "--skip-git-repo-check",
+        # the user's own ~/.codex/config.toml is left out: its other MCP servers could change the board even in
+        # the read-only modes, and its shell settings could pass keys on (sign-in still comes from CODEX_HOME)
+        "--ignore-user-config",
         "-c", "sandbox_mode=" + _toml("workspace-write" if mode == "edits" else "read-only"),
         "-c", "approval_policy=" + _toml("never")]
     scripts = plugin_scripts()
     if scripts and (scripts / "bw_mcp.py").is_file():
-        argv += ["-c", "mcp_servers.boardwright.command=" + _toml(sys.executable),
+        argv += ["-c", "mcp_servers.boardwright.command=" + _toml(console_python()),
                  "-c", "mcp_servers.boardwright.args=" + _toml([str(scripts / "bw_mcp.py")])]
         if mode != "edits":
             argv += ["-c", 'mcp_servers.boardwright.env={"BOARDWRIGHT_MCP_READONLY"="1"}']
@@ -997,7 +1001,8 @@ def codex_argv(codex: str, mode: str = DEFAULT_MODE, thread_id: Optional[str] = 
                  "-c", 'model_providers.omniroute.name="OmniRoute"',
                  "-c", "model_providers.omniroute.base_url=" + _toml(OMNIROUTE_URL + "/v1"),
                  "-c", 'model_providers.omniroute.env_key="OMNIROUTE_API_KEY"',
-                 "-c", 'model_providers.omniroute.wire_api="chat"']
+                 "-c", 'model_providers.omniroute.wire_api="chat"',
+                 "-c", 'shell_environment_policy.exclude=["OMNIROUTE_API_KEY", "OPENAI_API_KEY"]']
     if model:
         argv += ["-m", model]
     return argv + ["-"]
@@ -1035,10 +1040,12 @@ class CodexSession:
                            "mcp": [], "plugins": []})
 
     def send(self, text: str) -> bool:
-        if self.busy or self.closed:
+        if self.busy or self.closed or not self.codex:
             return False
+        self._seen.clear()                         # item ids start again in every codex process
         env = child_env()
         if self.omni:
+            env.pop("OPENAI_API_KEY", None)        # never the user's own OpenAI key to a local gateway
             env["OMNIROUTE_API_KEY"] = omniroute_key() or ""
         argv = codex_argv(self.codex, self.mode, self.thread_id, self.model, self.omni)
         prompt = (CODEX_NOTE if not self.thread_id else "") + text
@@ -1046,7 +1053,7 @@ class CodexSession:
             self.proc = subprocess.Popen(argv, cwd=self.cwd, env=env, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          creationflags=NO_WINDOW, start_new_session=(os.name != "nt"))
-        except OSError as exc:
+        except (OSError, TypeError, ValueError) as exc:
             self.emit("raw", f"could not start Codex: {exc}")
             return False
         self.busy, self.killed = True, False
@@ -1055,7 +1062,8 @@ class CodexSession:
 
     def _run(self, proc, prompt: str) -> None:
         err: list = []
-        threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True).start()
+        reader = threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True)
+        reader.start()
         try:
             proc.stdin.write(prompt.encode("utf-8"))
             proc.stdin.close()
@@ -1066,12 +1074,15 @@ class CodexSession:
             for raw in proc.stdout:
                 for kind, payload in self.parse(raw.decode("utf-8", errors="replace")):
                     if kind == "result":
+                        if done:                   # one answer per turn
+                            continue
                         done = True
                         self.busy = False
                     self.emit(kind, payload)
         except Exception as exc:
             self.emit("raw", f"reader stopped: {type(exc).__name__}: {exc}")
         code = proc.wait()
+        reader.join(timeout=5)
         if not done:
             text = "Stopped." if self.killed else (
                 b"".join(err).decode("utf-8", errors="replace").strip()[-600:] or f"Codex ended (exit code {code})")
@@ -1121,10 +1132,12 @@ class CodexSession:
                     out.append(("tool_error", f"exit code {it.get('exit_code')}"))
         elif t == "turn.completed":
             out.append(("result", self._result(False, "", d.get("usage") or {})))
-        elif t in ("turn.failed", "error"):
+        elif t == "turn.failed":
             e = d.get("error") if isinstance(d.get("error"), dict) else {}
             msg = str(e.get("message") or d.get("message") or "Codex reported an error")
             out.append(("result", self._result(True, msg, {})))
+        elif t == "error":                          # may be passing ("Reconnecting... 1/5"): the turn goes on
+            out.append(("tool_error", str(d.get("message") or "Codex reported an error")[:200]))
         return out
 
     def interrupt(self) -> None:
@@ -1168,7 +1181,7 @@ class CodexSession:
 # OmniRoute: a local gateway to other AI providers, offered when a plan's limit is reached
 # --------------------------------------------------------------------------
 
-OMNIROUTE_URL = "http://localhost:20128"
+OMNIROUTE_URL = "http://127.0.0.1:20128"
 OMNIROUTE_WARNING = ("OmniRoute sends your chat through other AI providers you connect in its dashboard. The "
                      "answers may be of lower quality than Claude's or ChatGPT's, and those providers' own terms "
                      "and prices apply.")
@@ -1202,15 +1215,29 @@ def set_omniroute_key(key: str) -> None:
     fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(key.strip())
+    try:
+        os.chmod(p, 0o600)                         # also when the file already existed
+    except OSError:
+        pass
 
 
 def omniroute_env() -> dict:
-    """Environment for Claude Code to talk to OmniRoute instead of Anthropic."""
-    return {"ANTHROPIC_BASE_URL": OMNIROUTE_URL, "ANTHROPIC_AUTH_TOKEN": omniroute_key() or ""}
+    """Environment for Claude Code to talk to OmniRoute instead of Anthropic. The user's own Anthropic key is
+    blanked, so it is never sent to the local gateway."""
+    return {"ANTHROPIC_BASE_URL": OMNIROUTE_URL, "ANTHROPIC_AUTH_TOKEN": omniroute_key() or "",
+            "ANTHROPIC_API_KEY": ""}
+
+
+def forget_omniroute_key() -> None:
+    try:
+        _omniroute_key_path().unlink()
+    except OSError:
+        pass
 
 
 def start_omniroute_setup() -> Optional[str]:
-    """Install (pinned, checksum-checked) and start OmniRoute in a visible terminal. None, or why it could not."""
+    """Install and start OmniRoute in a visible terminal (Node.js checked by checksum, OmniRoute a pinned npm
+    version). None, or why it could not."""
     scripts = plugin_scripts()
     if not scripts:
         return "The plugin files are not unpacked yet; open a chat first."
@@ -1228,8 +1255,9 @@ def other_backend(backend: str) -> str:
 def looks_like_limit_any(text: str) -> bool:
     """A plan or rate limit, in Claude Code's or Codex's words."""
     t = (text or "").lower()
-    return looks_like_limit(text) or any(w in t for w in (
-        "usage limit", "rate limit", "quota", "too many requests", "429", "try again in", "limit reached"))
+    return looks_like_limit(text) or bool(re.search(
+        r"usage limit|rate limit|quota (?:exceeded|reached)|exceeded your (?:current )?quota|too many requests"
+        r"|\b429\b|limit (?:reached|exceeded)|hit your (?:usage )?limit", t))
 
 
 # --------------------------------------------------------------------------

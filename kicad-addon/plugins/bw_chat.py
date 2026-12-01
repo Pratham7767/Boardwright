@@ -90,6 +90,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             saved_backend = core.settings_get("backend")
             self.backend = saved_backend if saved_backend in core.BACKENDS else core.DEFAULT_BACKEND
             self.omni = False                          # this window goes through OmniRoute (the user's choice)
+            self.codex_folder_ok = False               # the user agreed to a project's own .codex settings
             saved_model = core.settings_get("model")
             self.model_key = saved_model if saved_model in core.MODELS else core.DEFAULT_MODEL
             self.cost_seen = 0.0                       # Claude Code reports a running total per process
@@ -308,7 +309,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 "and asks before it changes anything.")
             self.home_sub.Wrap(max(240, self.GetClientSize().width - 80))
             items = list(WELCOME_STARTED if started else WELCOME_NEW)
-            last = (core.settings_get("last_chats", {}) or {}).get(self.project)
+            last = (core.settings_get("last_chats", {}) or {}).get(self.chat_key())
             if last:
                 items.insert(0, ("Continue last chat", "Pick up the conversation you had about this board",
                                  "resume", last))
@@ -340,7 +341,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
         def check_tool_set(self) -> None:
             """In Automatic, a new stage may need the KiCad editing tools (or no longer need them): the next
             message then restarts Claude Code with the right set, in the same chat."""
-            if self.session is None or self.session_kicad is None or self.busy:
+            if self.session is None or self.session_kicad is None or self.busy or self.backend != "claude":
                 return
             want = core.kicad_tools_wanted(self.project, self.kicad_tools)
             if want != self.session_kicad and core.bundle_dir() is not None:
@@ -356,11 +357,14 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             self.line("KiCad editing tools: " + core.KICAD_TOOLS[self.kicad_tools], "dim")
             self.update_controls()
 
+        def chat_key(self) -> str:
+            return self.project if self.backend == "claude" else self.project + "|" + self.backend
+
         def remember_chat(self) -> None:
             sid = (self.session.session_id if self.session else None) or self.resume_id
             if sid:
                 chats = core.settings_get("last_chats", {}) or {}
-                chats[self.project] = sid
+                chats[self.chat_key()] = sid
                 core.settings_set("last_chats", chats)
 
         def on_card(self, action: str, text: str) -> None:
@@ -422,7 +426,12 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             it = ai.AppendCheckItem(wx.ID_ANY, "Through OmniRoute (lower quality)")
             it.Check(self.omni)
             self.Bind(wx.EVT_MENU, lambda e: self.toggle_omni(), it)
-            m.AppendSubMenu(ai, "AI")
+            if core.omniroute_key():
+                it = ai.Append(wx.ID_ANY, "Forget my OmniRoute key")
+                self.Bind(wx.EVT_MENU, lambda e: (core.forget_omniroute_key(),
+                                                  self.line("OmniRoute key forgotten.", "dim")), it)
+            sub = m.AppendSubMenu(ai, "AI")
+            sub.Enable(not self.busy)
             mode = wx.Menu()
             radio(mode, [core.MODES[k][0] for k in core.MODES], list(core.MODES).index(self.mode), self.pick_mode)
             m.AppendSubMenu(mode, "How much the AI may do")
@@ -801,6 +810,16 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 lean = core.lean_mcp_config(root)
                 self.session_kicad = lean is None          # no plugin copy to point at: load everything
             if self.backend == "codex":
+                if not (ch.get("codex") or {}).get("path"):
+                    self.line("ChatGPT (Codex CLI) is not set up: see Setup checks.", "bad")
+                    return False
+                if (Path(self.project) / ".codex").exists() and not self.codex_folder_ok:
+                    q = ("This project folder has its own Codex settings (.codex). Settings that come with a "
+                         "project can run programs. Continue only if you made them or trust whoever sent the "
+                         "project.\n\nStart ChatGPT in this folder?")
+                    if wx.MessageBox(q, "Project settings", wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                        return False
+                    self.codex_folder_ok = True
                 sess = core.CodexSession(ch["codex"]["path"], self.project,
                                          lambda k, p, s=None: wx.CallAfter(self.on_event, sess, k, p),
                                          mode=self.mode, thread_id=self.resume_id, omni=self.omni)
@@ -850,11 +869,14 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 return
             self.backend = backend
             core.settings_set("backend", backend)
+            if self.checks:
+                self.checks["ready"] = bool(self.checks.get("ready_" + backend))
             self.drop_session(keep_chat=False)       # a Claude chat cannot continue in ChatGPT, or back
             self.line("AI: " + core.BACKENDS[backend] + ". Your next message starts a new chat.")
             if backend == "codex":
                 self.line("ChatGPT cannot ask before each change, so in 'Ask before edits' and 'Plan only' it can "
-                          "read but not change anything; choose 'Auto-accept file edits' to let it edit.", "dim")
+                          "read but not change anything. 'Auto-accept file edits' lets it change files and run "
+                          "commands in this project folder without asking.", "dim")
             self.recheck()
 
         def toggle_omni(self) -> None:
@@ -895,6 +917,12 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
 
         def offer_limit_choice(self) -> None:
             """A plan's limit is reached: the user chooses, nothing switches by itself."""
+            if self.omni:
+                if wx.MessageBox("OmniRoute reports a limit too. Turn OmniRoute off and go back to "
+                                 + core.backend_name(self.backend) + "? (Otherwise wait and send again.)",
+                                 "Usage limit reached", wx.YES_NO | wx.ICON_INFORMATION, self) == wx.YES:
+                    self.toggle_omni()
+                return
             other = core.other_backend(self.backend)
             other_ok = bool(self.checks and self.checks.get("ready_" + other))
             dlg = wx.MessageDialog(
@@ -963,7 +991,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
             self.add(" " + text.replace("\n", "\n ") + " \n", "you_msg")
             self.add("\n", "text")
             if not self.session.send(text):
-                self.line("Claude Code is not running; try again.", "bad")
+                self.line(core.backend_name(self.backend) + " is not running; try again.", "bad")
                 self.drop_session()
                 return False
             self.need_header = True
@@ -1013,7 +1041,7 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 self.pending = [q for q in self.pending if q["request_id"] != p]
                 self.show_permission()
             elif kind == "raw":
-                self.line("[claude] " + p[:400], "warn")
+                self.line("[" + self.backend + "] " + p[:400], "warn")
             elif kind == "result":
                 self.stop_timer.Stop()
                 self.pending.clear()
@@ -1023,7 +1051,8 @@ def run_gui(project: str, claude_override: Optional[str], selftest: bool, mode: 
                 if p["is_error"] and core.looks_like_limit_any(p["text"]):
                     wx.CallAfter(self.offer_limit_choice)
                 if p["auth"]:
-                    self.line("Claude Code says you are not signed in. Use 'Sign in' above.", "bad")
+                    self.line("Claude Code says you are not signed in. Use 'Sign in' above." if self.backend == "claude"
+                              else "Codex says you are not signed in: run  codex login  in a terminal.", "bad")
                     self.drop_session()
                     self.setup.Show()
                     self.recheck()
