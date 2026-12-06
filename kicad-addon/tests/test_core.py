@@ -582,7 +582,7 @@ def test_medium_fixes():
     sent = got_argv[got_argv.index("--mcp-config") + 1]
     received = json.loads(Path(sent).read_text("utf-8") if shim else sent)
     assert received == json.loads(mcp), (sent, received)
-    assert got_argv[1:] == argv[1:] or sent != mcp, got_argv
+    assert got_argv == argv[1:] or sent != mcp, got_argv     # the fake reports its arguments without argv[0]
     print("medium fixes ok")
 
 

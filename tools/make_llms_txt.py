@@ -98,7 +98,8 @@ def main() -> int:
         stale = []
         for name, text in outputs.items():
             path = ROOT / name
-            have = path.read_bytes().decode("utf-8") if path.exists() else None
+            # git may check the files out with CRLF (Windows autocrlf): compare the text, not the line endings
+            have = path.read_bytes().decode("utf-8").replace("\r\n", "\n") if path.exists() else None
             if have != text:
                 stale.append(name)
         if stale:
