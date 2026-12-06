@@ -2,10 +2,12 @@
 """Tests for scripts/history.py: python plugin/tests/test_history.py  (standard library only)."""
 import os
 import shutil
+import json
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 for k, v in (("GIT_AUTHOR_NAME", "Test"), ("GIT_AUTHOR_EMAIL", "test@localhost"),
@@ -186,10 +188,194 @@ def test_lock_race(p: Path) -> None:
     check("edit lock: no mutex or temp file left behind", not left, str(left))
 
 
+def test_lock_same_session(p: Path) -> None:
+    """The MCP server and a script run by a Claude session do not refuse that session's own lock (the hook takes
+    it under the session id); another session's lock still refuses them."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import history
+    (p / "PROJECT.md").write_text("x", "utf-8")
+    S, T = "11111111-aaaa", "22222222-bbbb"
+    check("lock: the session's hook takes it", history.lock_take(p, S, "session " + S[:8]) is None)
+    check("lock: that session's MCP server is not refused", history.lock_take(p, "mcp-1", "MCP edit", session=S) is None)
+    check("lock: it stays the hook's", (history.lock_read(p) or {}).get("who") == S, str(history.lock_read(p)))
+    check("lock: the engine run by that session is not refused", history.lock_take(p, "engine", "engine run", session=S) is None)
+    history.lock_release(p, "mcp-1")
+    history.lock_release(p, "engine")
+    check("lock: their release leaves the hook's lock in place", (history.lock_read(p) or {}).get("who") == S)
+    other = history.lock_take(p, "mcp-2", "MCP edit", session=T)
+    check("lock: another session's MCP server is refused", other is not None and other.get("who") == S, str(other))
+    check("lock: a caller without a session is refused", history.lock_take(p, "engine") is not None)
+    history.lock_release(p, S)
+    check("lock: the MCP server takes it when free", history.lock_take(p, "mcp-1", "MCP edit", session=S) is None)
+    check("lock: the same session's hook is not refused by it", history.lock_take(p, S, "session") is None)
+    check("lock: a third editor of another session is refused", history.lock_take(p, T, "session") is not None)
+    history.lock_release(p, "mcp-1")
+    check("lock: free again", history.lock_read(p) is None)
+
+
+def test_library_errors(p: Path) -> None:
+    """H14: with git missing the library raises HistoryError; only the command line prints and exits."""
+    (p / "PROJECT.md").write_text("x", "utf-8")
+    (p / "a.kicad_pcb").write_text("x", "utf-8")
+    nogit = p / "nogit"
+    nogit.mkdir()
+    env = dict(os.environ, PATH=str(nogit))
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import history\n"
+            "try:\n    history.Store(sys.argv[2]).snap('x'); print('no error')\n"
+            "except history.HistoryError as e:\n    print('HistoryError', e)\n")
+    r = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent), str(p)], capture_output=True, text=True,
+                       env=env, encoding="utf-8", errors="replace")
+    check("library: git missing raises HistoryError (no exit, nothing printed by the library)",
+          r.returncode == 0 and r.stdout.startswith("HistoryError") and "git" in r.stdout, r.stdout + r.stderr)
+    r = subprocess.run([sys.executable, str(SCRIPT), str(p), "list"], capture_output=True, text=True, env=env,
+                       encoding="utf-8", errors="replace")
+    check("command line: git missing prints one line and exits 2, no traceback",
+          r.returncode == 2 and "git" in r.stdout and "Traceback" not in r.stderr, r.stdout + r.stderr)
+    sys.path.insert(0, str(SCRIPT.parent))
+    import history
+    check("HistoryError is a RuntimeError (older callers still catch it)", issubclass(history.HistoryError, RuntimeError))
+
+
+def test_edit_lock(p: Path) -> None:
+    """H15: scripts take the lock themselves, unless the MCP server or their own session's hook holds it."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import history
+    (p / "PROJECT.md").write_text("x", "utf-8")
+    saved = {k: os.environ.pop(k, None) for k in ("BOARDWRIGHT_LOCK_WHO", "CLAUDE_CODE_SESSION_ID")}
+    try:
+        with history.edit_lock(p, "bw_edit") as own:
+            held = history.lock_read(p) or {}
+            check("edit_lock: a direct run takes the lock", own is True and held.get("who", "").startswith("script-"), str(held))
+            try:
+                with history.edit_lock(p, "bw_edit"):
+                    second = "entered"
+            except history.LockBusy as e:
+                second = "busy: " + str(e)
+            check("edit_lock: a second direct run is refused with the holder named", second.startswith("busy") and "bw_edit" in second, second)
+        check("edit_lock: released at the end", history.lock_read(p) is None)
+        try:
+            with history.edit_lock(p, "bw_edit"):
+                raise ValueError("boom")
+        except ValueError:
+            pass
+        check("edit_lock: released after an error", history.lock_read(p) is None)
+        history.lock_take(p, "mcp-1", "MCP edit")
+        os.environ["BOARDWRIGHT_LOCK_WHO"] = "mcp-1"
+        with history.edit_lock(p, "bw_edit") as own:
+            check("edit_lock: under the MCP server it does nothing", own is False)
+        check("edit_lock: and leaves the server's lock alone", (history.lock_read(p) or {}).get("who") == "mcp-1")
+        del os.environ["BOARDWRIGHT_LOCK_WHO"]
+        history.lock_release(p, "mcp-1")
+        S = "33333333-cccc"
+        history.lock_take(p, S, "session " + S[:8])
+        os.environ["CLAUDE_CODE_SESSION_ID"] = S
+        with history.edit_lock(p, "bw_edit") as own:
+            check("edit_lock: the session's own hook lock is not refused", own is False)
+        check("edit_lock: and it stays the hook's", (history.lock_read(p) or {}).get("who") == S)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "44444444-dddd"
+        try:
+            with history.edit_lock(p, "bw_edit"):
+                third = "entered"
+        except history.LockBusy:
+            third = "busy"
+        check("edit_lock: another session's lock refuses", third == "busy", third)
+    finally:
+        history.lock_release(p, "33333333-cccc")
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
+def test_medium_fixes(p: Path) -> None:
+    """D-MEDIUM: killed holder frees the lock, diff saves no step, restore takes the lock and rolls back."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import history
+    (p / "PROJECT.md").write_text("x", "utf-8")
+    saved = {k: os.environ.pop(k, None) for k in ("BOARDWRIGHT_LOCK_WHO", "CLAUDE_CODE_SESSION_ID")}
+    try:
+        # a holder whose process is gone is free at once; a live one (this process) is not
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        history.lock_take(p, "mcp-dead", "boardwright MCP edit", pid=dead.pid)
+        check("lock: a holder whose pid is gone is free at once", history.lock_read(p) is None)
+        history.lock_take(p, "mcp-live", "boardwright MCP edit", pid=os.getpid())
+        check("lock: a holder whose pid runs keeps the lock", (history.lock_read(p) or {}).get("who") == "mcp-live")
+        check("lock: the refusal says how to clear a stuck lock", "edit.lock" in history.STALE_HINT)
+        history.lock_release(p, "mcp-live")
+        # the Stop hook (who = session id) frees a lock its session's server left behind
+        history.lock_take(p, "mcp-x", "boardwright MCP edit", session="sess-1", pid=os.getpid())
+        check("lock: release by another name refuses", history.lock_release(p, "other") is False)
+        check("lock: Stop (by_session) frees the lock of its own session's server",
+              history.lock_release(p, "sess-1", by_session=True) is True and history.lock_read(p) is None)
+        # a stale mutex is cleared by one waiter only, and a fresh one is left alone
+        m = history._Mutex(p)
+        m.p.write_text("", "utf-8")
+        old = time.time() - 60
+        os.utime(m.p, (old, old))
+        with history._Mutex(p):
+            pass
+        check("mutex: a dead holder's mutex is cleared", not m.p.exists())
+        # diff and restore
+        git(p, "init", "-q")
+        write(p / "a.kicad_pro", "v1\n")
+        history.Store(p).snap("one")
+        write(p / "a.kicad_pro", "v2\n")
+        n0 = len(history.Store(p).steps())
+        rc, out = hist(p, "diff", "1")
+        check("diff: shows the change", rc == 0 and "a.kicad_pro" in out, out)
+        check("diff: saves no step", len(history.Store(p).steps()) == n0, f"{n0} -> {len(history.Store(p).steps())}")
+        history.lock_take(p, "mcp-busy", "boardwright MCP edit", pid=os.getpid())
+        rc, out = hist(p, "restore", "1")
+        check("restore: refused while another editor holds the lock", rc == 1 and "refused" in out
+              and (p / "a.kicad_pro").read_text() == "v2\n", out)
+        history.lock_release(p, "mcp-busy")
+        rc, out = hist(p, "restore", "1")
+        check("restore: works with the lock free and frees it again",
+              rc == 0 and (p / "a.kicad_pro").read_text() == "v1\n" and history.lock_read(p) is None, out)
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+
+def test_heartbeat(p: Path) -> None:
+    """H11: the hooks leave a heartbeat; a project that was worked in without one is reported."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import history
+    (p / "PROJECT.md").write_text("x", "utf-8")
+    check("hooks: a fresh project is not accused", history.hooks_warning(p) == "")
+    (p / "reports").mkdir()
+    (p / "reports" / "01-spec.md").write_text("x", "utf-8")
+    w = history.hooks_warning(p)
+    check("hooks: reports but no heartbeat -> 'hooks are not running'", w.startswith("hooks are not running"), w)
+    history.heartbeat(p, "pre")
+    check("hooks: after a heartbeat no warning", history.hooks_warning(p) == "")
+    hb = p / ".boardwright" / history.HEARTBEAT
+    old = hb.stat().st_mtime - 20 * 86400
+    os.utime(hb, (old, old))
+    (p / "a.kicad_pcb").write_text("x", "utf-8")
+    w = history.hooks_warning(p)
+    check("hooks: an old heartbeat and newer design files -> warning", "days ago" in w, w)
+    r = subprocess.run([sys.executable, str(SCRIPT.parent / "status.py"), str(p)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    check("status.py shows the warning", "WARNING hooks are not running" in r.stdout, r.stdout[:300])
+    r = subprocess.run([sys.executable, str(SCRIPT.parent / "doctor.py"), str(p)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    check("doctor.py has a 'Claude Code hooks' row set to warn",
+          any(l.startswith("Claude Code hooks") and "| warn" in l for l in r.stdout.splitlines()), r.stdout[-400:])
+    os.utime(hb, (old, old))
+    e = subprocess.run([sys.executable, str(SCRIPT.parent / "edit_hooks.py"), "stop"],
+                       input=json.dumps({"session_id": "s"}), capture_output=True, text=True,
+                       env=dict(os.environ, CLAUDE_PROJECT_DIR=str(p)))
+    check("edit_hooks writes the heartbeat on every run", time.time() - hb.stat().st_mtime < 120, e.stderr)
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="bw-history-"))
     try:
-        for t in (test_basics, test_two_projects, test_concurrent, test_non_ascii, test_migration, test_lock_race):
+        for t in (test_basics, test_two_projects, test_concurrent, test_non_ascii, test_migration, test_lock_race,
+                  test_lock_same_session, test_library_errors, test_edit_lock, test_heartbeat, test_medium_fixes):
             sub = tmp / t.__name__
             sub.mkdir()
             try:

@@ -13,7 +13,6 @@ Y grows downward as in KiCad (N = smaller y).
 Exit 0 ok, 2 setup problem or unknown REF / net / bad arguments.
 """
 import fnmatch
-import glob
 import json
 import math
 import os
@@ -68,10 +67,12 @@ try:
 except ValueError:
     usage()
 
-pcbs = glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pcb"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bw_project import kicad_files  # noqa: E402  (ignores KiCad's _autosave-* and backup files)
+pcbs = [str(p) for p in kicad_files(PROJ, ".kicad_pcb")]
 if len(pcbs) != 1:
     die(f"expected exactly one *.kicad_pcb in {PROJ}, found {len(pcbs)}")
-pros = glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pro"))
+pros = [str(p) for p in kicad_files(PROJ, ".kicad_pro")]
 
 if __name__ == "__main__":
     sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))

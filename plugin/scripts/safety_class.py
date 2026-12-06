@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bw_project import (SetupError, board_nets, load_config, md_table, nets_by_class,  # noqa: E402
-                        project_files, write_report)
+                        project_files, remove_reports, write_report)
 from spacing import TABLES  # noqa: E402
 
 
@@ -54,11 +54,18 @@ def ps_class(w: float | None) -> str:
     return es["ps_above"]
 
 
+# "Mains connected: yes", "Mains-connected: yes", "mains_connected | yes" ... A trailing "/" ("yes / no") is the
+# unanswered template, not an answer.
+_YES = r"[\s*:|`]*yes\b(?!\s*/)"
+MAINS_YES_RE = re.compile(r"(?i)mains[\s_-]*connected" + _YES)
+HAZARD_YES_RE = re.compile(r"(?i)(mains[\s_-]*connected|hazardous[\s_-]*voltage|isolation[\s_-]*barrier)" + _YES)
+
+
 def mains_declared(project: Path) -> bool:
     pm = project / "PROJECT.md"
     if not pm.is_file():
         return False
-    return bool(re.search(r"(?i)mains-connected[\s*:|`]*yes\b(?!\s*/)", pm.read_text("utf-8", errors="replace")))
+    return bool(MAINS_YES_RE.search(pm.read_text("utf-8", errors="replace")))
 
 
 def analyse(project: Path) -> tuple:
@@ -163,6 +170,7 @@ def analyse(project: Path) -> tuple:
 
 def main(argv: list) -> int:
     project = Path(argv[0]).resolve() if argv else Path.cwd()
+    remove_reports(project, "safety-class")      # a setup error must not leave an old pass
     try:
         out, problems, notes = analyse(project)
     except SetupError as exc:

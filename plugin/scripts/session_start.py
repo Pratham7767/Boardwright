@@ -35,7 +35,8 @@ def digest(p: Path) -> str:
 def run(script: Path, proj: Path) -> list:
     try:
         r = subprocess.run([sys.executable, str(script), "."], cwd=str(proj), capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=20)
+                           text=True, encoding="utf-8", errors="replace", timeout=20,
+                           env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"))
         return (r.stdout or r.stderr or "").strip().splitlines()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [f"({script.name} did not run: {exc})"]
@@ -45,6 +46,14 @@ def main() -> None:
     proj = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if not ((proj / "boardwright.json").is_file() or (proj / "PROJECT.md").is_file()):
         return
+    # this hook running is itself proof that the hooks run: record it before status.py looks, or the first
+    # session on a project from before the heartbeat would be told "hooks are not running"
+    try:
+        sys.path.insert(0, str(PLUGIN_SCRIPTS))
+        import history
+        history.heartbeat(proj, "start")
+    except Exception:
+        pass
     local = proj / "scripts"
     if not (local / "status.py").is_file() or not (local / "plan.py").is_file():
         print("boardwright project, but its scripts/ folder is missing or incomplete. Run: "

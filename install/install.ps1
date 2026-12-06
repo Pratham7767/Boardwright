@@ -66,7 +66,8 @@ function Find-KicadCli {
                "$($_.Root)KiCad", "$($_.Root)KiCad\*" })
     foreach ($d in $dirs) {
         $c = Get-ChildItem (Join-Path $d 'bin\kicad-cli.exe') -ErrorAction SilentlyContinue |
-             Sort-Object FullName -Descending | Select-Object -First 1
+             Sort-Object { try { [version](Split-Path (Split-Path (Split-Path $_.FullName)) -Leaf) } catch { [version]'0.0' } } -Descending |
+             Select-Object -First 1
         if ($c) { return $c.FullName }
     }
     return $null
@@ -141,8 +142,9 @@ $eng = if ($setup) { Join-Path (Split-Path $setup) 'setup_engine.ps1' } else { $
 if ($eng -and (Test-Path $eng)) {
     if (Ask 'Install the routing engine tools into your user folder (Boardwright\engine)?') {
         & powershell -NoProfile -ExecutionPolicy Bypass -File $eng
-        if ($LASTEXITCODE -ne 0) { Warn "routing engine setup did not finish; run it again with: powershell -ExecutionPolicy Bypass -File `"$eng`"" }
-        else { Ok 'routing engine tools installed' }
+        if ($LASTEXITCODE -eq 0) { Ok 'routing engine tools installed' }
+        elseif ($LASTEXITCODE -eq 3) { Warn 'routing engine: no prebuilt tools for this computer (see above); the rest of Boardwright works without it' }
+        else { Warn "routing engine setup did not finish; run it again with: powershell -ExecutionPolicy Bypass -File `"$eng`"" }
     } else { Warn "routing engine not installed; later run: powershell -ExecutionPolicy Bypass -File `"$eng`"" }
 } else { Warn 'routing engine setup skipped (needs the plugin)' }
 
@@ -191,4 +193,5 @@ else {
     Write-Host 'Done, with these left for you:' -ForegroundColor Yellow
     $Todo | ForEach-Object { Write-Host "  - $_" }
 }
+Say 'Restart Claude Code (and VS Code or Claude Desktop, if open) once: apps started before this install do not see uv and kicad-buddy on PATH yet.'
 Say 'Next: make an empty folder for a board, open it in Claude Code, and run /boardwright:pcb-new'

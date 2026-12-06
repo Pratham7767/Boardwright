@@ -6,6 +6,12 @@ every other net's copper (pads, tracks, vias), from keep-out areas and from the 
 in 45 degree steps and never by more than 90 degrees in one place; and it may change layer with a
 via when that is allowed. Copper pours are not obstacles: they are refilled after routing.
 
+Vias stay out of rule areas that forbid vias, and (unless the project allows vias in pads: boardwright.json
+"engine": {"via_in_pad": true}) the net's clearance away from its own SMD pads, as the engine does.
+
+Limits: each search stops after MAX_STATES states (about 100-150 MB of Python objects) or at the caller's
+deadline; the result then says the search gave up, which is not proof that no path exists.
+
 What it does not do: length matching, differential pairs, impedance, or custom rules from the
 .kicad_dru file (KiCad's DRC, run after every edit, reports anything those catch). The caller refuses
 mains, hazardous and fast nets before they reach this module.
@@ -14,10 +20,12 @@ from __future__ import annotations
 
 import heapq
 import math
+import time
 
 import pcbnew
 
 MM = 1e6
+MAX_STATES = 400_000
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
 MAX_ERR = int(0.005 * MM)
 
@@ -78,11 +86,18 @@ class Grid:
 
 
 class Router:
-    def __init__(self, board, rules, layers=("F.Cu", "B.Cu"), pitch_mm=0.1, vias=True, via_cost=12.0, allowed=None):
+    def __init__(self, board, rules, layers=("F.Cu", "B.Cu"), pitch_mm=0.1, vias=True, via_cost=12.0, allowed=None,
+                 via_in_pad=False, deadline=None, max_states=MAX_STATES):
         """rules(net) -> {"width", "clearance", "via_d", "via_drill"} in mm.
         allowed(net) -> None, or {layer id: SHAPE_POLY_SET}: the approved corridor the net must stay in
-        (cells within 1 mm of the net's own pads stay open, for the fan-out)."""
+        (cells within 1 mm of the net's own pads stay open, for the fan-out).
+        via_in_pad: may a via sit in the net's own SMD pad (needs filled, capped vias at the fab).
+        deadline: a time.monotonic() value after which no new search starts and a running one stops."""
         self.allowed = allowed
+        self.via_in_pad = bool(via_in_pad)
+        self.deadline = deadline
+        self.max_states = int(max_states)
+        self.gave_up = None                              # why the last search stopped without an answer
         self.b = board
         self.rules = rules
         self.lnames = list(layers)
@@ -118,6 +133,24 @@ class Router:
             merged |= int.from_bytes(gg, "little")
         size = len(full[0])
         union = bytearray(merged.to_bytes(size, "little"))
+        g = self.vgrid
+        half = r["via_d"] / 2
+        # rule areas that forbid vias (tracks may be allowed there): a through via is on every copper layer
+        for z in self.b.Zones():
+            if z.GetIsRuleArea() and z.GetDoNotAllowVias() and any(z.IsOnLayer(l) for l in self.all_lids):
+                ps = pcbnew.SHAPE_POLY_SET(z.Outline())
+                ps.Inflate(int(half * MM), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, MAX_ERR)
+                g.mark([union], 0, ps)
+        # the net's own SMD pads: _blocked skips own-net copper, so without this a via could land in one
+        if not self.via_in_pad:
+            code = net.GetNetCode()
+            for fp in self.b.GetFootprints():
+                for pad in fp.Pads():
+                    if pad.GetNetCode() != code or pad.GetDrillSize().x > 0:
+                        continue
+                    for lid in self.all_lids:
+                        if pad.IsOnLayer(lid):
+                            g.mark([union], 0, _poly(pad, lid, (r["clearance"] + half) * MM))
         return [union for _ in self.lids]
 
     def _blocked(self, net, extra_mm, g=None, lids=None):
@@ -224,7 +257,11 @@ class Router:
         return out
 
     # ----------------------------------------------------------- search
-    def _search(self, srcs, dsts, trk, via, max_states=1_500_000):
+    def _search(self, srcs, dsts, trk, via, max_states=None):
+        """A cell path, or None. On None, self.gave_up says why when the search stopped early (state limit or
+        deadline); it stays None when every reachable cell was tried (no path exists on this grid)."""
+        max_states = max_states or self.max_states
+        self.gave_up = None
         g = self.grid
         W, H = g.w, g.h
         dst_set = set(dsts)
@@ -256,6 +293,10 @@ class Router:
                 return path[::-1]
             n += 1
             if n > max_states:
+                self.gave_up = f"search limit reached ({max_states:,} grid states)"
+                return None
+            if self.deadline is not None and not n & 0xFFF and time.monotonic() > self.deadline:
+                self.gave_up = "time limit reached"
                 return None
             for nd, (dx, dy) in enumerate(DIRS):
                 if d != 8:
@@ -355,6 +396,8 @@ class Router:
         groups = self._groups(net)
         if len(groups) < 2:
             return {"net": name, "already_connected": True}
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            return {"net": name, "failed": "not tried: time limit reached before this net", "gave_up": True}
         trk = self._blocked(net, r["width"] / 2)
         via = self.via_grid(net) if self.vias else None
         done = [groups[0]]
@@ -387,6 +430,10 @@ class Router:
             path = self._search(sorted(srcs), sorted(dst_pad), trk, via)
             if not path:
                 refs = ", ".join(f"{p.GetParentFootprint().GetReference()}.{p.GetNumber()}" for p in grp)
+                if self.gave_up:
+                    return {"net": name, "gave_up": True, "tracks": tracks, "vias": vias,
+                            "failed": f"gave up on the way to {refs}: {self.gave_up}. This is not proof that no "
+                                      "path exists: route fewer nets at once, use a coarser grid, or route it by hand"}
                 return {"net": name, "failed": f"no path to {refs} that keeps every clearance",
                         "tracks": tracks, "vias": vias}
             pad_at = dict(src_pad)

@@ -144,8 +144,20 @@ class _Painted(wx.Control):
         self.Bind(wx.EVT_ENTER_WINDOW, lambda e: self._hover(True))
         self.Bind(wx.EVT_LEAVE_WINDOW, lambda e: self._hover(False))
         self.Bind(wx.EVT_LEFT_DOWN, self._down)
-        self.Bind(wx.EVT_LEFT_DCLICK, self._down)
         self.Bind(wx.EVT_LEFT_UP, self._up)
+        self.Bind(wx.EVT_KEY_DOWN, self._key)
+        self.Bind(wx.EVT_SET_FOCUS, lambda e: (self.Refresh(), e.Skip()))
+        self.Bind(wx.EVT_KILL_FOCUS, lambda e: (self.Refresh(), e.Skip()))
+
+    def AcceptsFocus(self) -> bool:
+        return self.IsEnabled() and self.IsShownOnScreen()
+
+    def _key(self, e) -> None:
+        """Space or Enter presses a focused button (Tab moves between them)."""
+        if e.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER) and self.IsEnabled():
+            self.clicked()
+        else:
+            e.Skip()
 
     def _hover(self, on: bool) -> None:
         self.hover = on
@@ -544,17 +556,19 @@ class RoundInput(wx.Panel):
 
     S = 8   # shadow margin
 
-    def __init__(self, parent, on_key: Callable, on_send: Callable, on_stop: Callable):
+    def __init__(self, parent, on_key: Callable, on_send: Callable, on_stop: Callable,
+                 on_attach: Optional[Callable] = None):
         super().__init__(parent, style=wx.BORDER_NONE)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        self.text = wx.TextCtrl(self, style=wx.TE_MULTILINE | wx.TE_WORDWRAP | wx.TE_RICH2 | wx.BORDER_NONE
-                                | wx.TE_NO_VSCROLL, size=(-1, 44))
+        self.text = wx.TextCtrl(self, style=wx.TE_MULTILINE | wx.TE_WORDWRAP | wx.TE_RICH2 | wx.BORDER_NONE,
+                                size=(-1, 44))
         self.text.SetFont(font(1))
         self.text.Bind(wx.EVT_KEY_DOWN, on_key)
         self.hint = wx.StaticText(self, label="Ask anything about this board...")
         self.hint.SetFont(font(1))
         self.hint.Bind(wx.EVT_LEFT_DOWN, lambda e: self.text.SetFocus())
-        self.text.Bind(wx.EVT_TEXT, lambda e: (self._hint(), e.Skip()))
+        self.text.Bind(wx.EVT_TEXT, lambda e: (self._hint(), self._grow(), e.Skip()))
+        self.Bind(wx.EVT_SIZE, lambda e: (wx.CallAfter(self._grow), e.Skip()))
         self.send_btn = Pill(self, "→", "circle", tip="Send (Enter)", filled=True, size=40)
         self.send_btn.Bind(wx.EVT_BUTTON, lambda e: on_send())
         self.stop_btn = Pill(self, "■", "circle", tip="Stop (Esc). Your next message continues the chat.",
@@ -562,7 +576,15 @@ class RoundInput(wx.Panel):
         self.stop_btn.Bind(wx.EVT_BUTTON, lambda e: on_stop())
         self.stop_btn.Hide()
         s = wx.BoxSizer(wx.HORIZONTAL)
-        s.AddSpacer(self.S + 20)
+        self.attach_btn = None
+        if on_attach:
+            s.AddSpacer(self.S + 10)
+            self.attach_btn = Pill(self, "+", "circle", tip="Attach files or pictures (or drag them here, or paste "
+                                                         "a screenshot with Ctrl+V)", size=34)
+            self.attach_btn.Bind(wx.EVT_BUTTON, lambda e: on_attach())
+            s.Add(self.attach_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        else:
+            s.AddSpacer(self.S + 20)
         stack = wx.BoxSizer(wx.VERTICAL)
         stack.Add(self.hint, 0, wx.TOP, 2)
         stack.Add(self.text, 1, wx.EXPAND)
@@ -575,6 +597,22 @@ class RoundInput(wx.Panel):
         self.Bind(wx.EVT_PAINT, self._paint)
         self.Bind(wx.EVT_SIZE, lambda e: (self.Refresh(), e.Skip()))
         self._hint()
+
+    MAX_LINES = 6
+
+    def _grow(self) -> None:
+        """Taller as the message gets longer (one to six lines), then it scrolls; the caret stays in view."""
+        if not self.text:
+            return
+        line = self.text.GetCharHeight() + 3
+        n = max(1, self.text.GetNumberOfLines())
+        h = max(44, min(n, self.MAX_LINES) * line + 8)
+        if self.text.GetMinSize().height != h:
+            self.text.SetMinSize(wx.Size(-1, h))
+            self.text.SetSize(-1, h)
+            top = self.GetParent()
+            (top or self).Layout()
+        self.text.ShowPosition(self.text.GetInsertionPoint())
 
     def _hint(self) -> None:
         empty = not self.text.GetValue()
@@ -679,6 +717,8 @@ def label(parent, text: str, fg: str = "text", weight=wx.FONTWEIGHT_NORMAL, size
     if not wrap:
         style |= wx.ST_ELLIPSIZE_END
     s = wx.StaticText(parent, label=text, style=style)
+    if not wrap and len(text) > 24:
+        s.SetToolTip(text)                    # an ellipsized label still shows its whole text on hover
     s.bw_fg = fg
     if bg:
         s.bw_bg = bg

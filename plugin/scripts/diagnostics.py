@@ -16,8 +16,9 @@ Sending: only when the user typed `/boardwright:pcb-diagnostics on ... send` and
 has an https "endpoint". It sends report.json (no prompt text unless prompts are on) and engine results, at
 most once a day, from the session-end hook; `send --now` sends at once.
 
-Nothing happens unless the user agreed (.boardwright/diagnostics/consent.json). Nothing is ever sent anywhere:
-export writes a zip next to the report and the user sends it themselves. The transcripts are read
+Nothing happens unless the user agreed (.boardwright/diagnostics/consent.json). Without the send consent and an
+https endpoint nothing leaves the computer: export writes a zip next to the report and the user sends it
+themselves; `status` shows whether a report was ever sent. The transcripts are read
 incrementally (a byte offset per file) and only a few fields are kept: prompts (if allowed), model, token
 counts, tool names, error texts. Every stored string passes through redact().
 Standard library only. Exit 0 always for `record`; 0 ok / 2 usage problem for the others.
@@ -180,7 +181,8 @@ def _read_json(p: Path, default):
 
 def _user_key() -> bytes:
     """A random key kept in this user's own app-data folder (never in a project): it signs the user's consent."""
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / (
+    base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local" if os.name == "nt" else
+                                                   Path.home() / ".local" / "share")) / (
         "Boardwright" if os.name == "nt" else "boardwright")
     kf = base / "consent.key"
     try:
@@ -1048,6 +1050,13 @@ def cmd_status(proj) -> None:
     print("Sending: " + ("ON (a report goes to the maintainer at most once a day)" if c["send"] else
                          "off (nothing leaves this computer)"))
     print(f"Sessions recorded: {n}")
+    sent = _read_json(d / "sent.json", {}) or {}          # written only after a successful send
+    url = str((_read_json(HERE / "diagnostics.json", {}) or {}).get("endpoint") or "").strip()
+    at = sent.get("at")
+    if isinstance(at, (int, float)):
+        at = time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    print("Last sent: " + (f"{at} ({sent.get('bytes', 0):,} bytes)" if at else "never")
+          + ("" if url.startswith("https://") else " (this plugin has no report address, so nothing can be sent)"))
     if budget_line(proj):
         print(budget_line(proj))
     print(f"Total size: {_dir_size(d):,} bytes")

@@ -67,9 +67,10 @@ def is_edit(tool: str, inp: dict) -> bool:
         return is_design_path(str(inp.get("file_path", "")))
     if tool in ("Bash", "PowerShell") and is_bw_mcp_write(tool, inp):
         return True
-    if tool == "Bash":
+    if tool in ("Bash", "PowerShell"):
         cmd = str(inp.get("command", ""))
-        writes = re.search(r'"(move|set|add|delete|netclass|rule|refill|place|route)"\s*:', cmd)
+        # PowerShell 5.1 strips the quotes from JSON on the command line ({move:C1}), so ops usually come as @file
+        writes = re.search(r'\\?"(move|set|add|delete|netclass|rule|refill|place|route)\\?"\s*:', cmd)
         return ("bw_edit.py" in cmd and (bool(writes) or "@" in cmd)) or bool(
             re.search(r"history\.py\S*\s+\S+\s+restore", cmd))
     return bool(WRITE_MCP.match(tool) or OTHER_KICAD_WRITE.match(tool) or is_bw_mcp_write(tool, inp))
@@ -134,7 +135,9 @@ def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = Fa
     if not transcript or not (c.get("on") or budget):
         return
     import subprocess
-    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: a hidden console its children share (DETACHED_PROCESS gave each
+    # child, git and kicad-cli, a console window of its own)
+    flags = 0x08000000 | 0x00000200 if os.name == "nt" else 0
     subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "diagnostics.py"), str(proj), "record",
                       "--session", session, "--transcript", transcript,
                       *(["--then-send"] if end and c.get("on") and c.get("send") else [])],
@@ -145,6 +148,10 @@ def record_diagnostics(proj: Path, session: str, transcript: str, end: bool = Fa
 PROTECTED = re.compile(r"consent\.json|consent\.key|choices\.json|set_consent|set_choice", re.I)
 SIGNING_KEY = re.compile(r"consent\.key", re.I)          # signs the user's diagnostics answer: never read
 USER_FILES = ("consent.json", "choices.json", "consent.key")
+# a waiver: hand-made DRC/ERC exclusions accepted (run_gates.py), or a safety item accepted (mains_check.py)
+WAIVER = re.compile(r"""["']?(accepted_exclusions|accepted)["']?\s*:""", re.I)
+WAIVER_WHY = ("accepting a waiver (accepted_exclusions, safety.accepted) is the user's decision: show them the "
+              "exact line the check printed and let them add it to boardwright.json themselves.")
 # a plain look at a file (cat, type, Get-Content, head, tail) with no redirect, pipe into a writer, or second command
 _READER = re.compile(r"^\s*(cat|type|head|tail|Get-Content|gc|grep|rg|findstr|Select-String|ls|dir|wc|sort"
                      r"|git\s+(log|diff|show|status|grep|blame))\b[^;&<>`$()]*$", re.I)
@@ -176,6 +183,11 @@ def inside(proj: Path, p: str) -> bool:
 # every .py the command names, with any path before it
 PY_ARG = re.compile(r"""(?:"([^"]+\.py)"|'([^']+\.py)'|([^\s"'|;&<>]+\.py))(?=[\s"'|;&<>]|$)""")
 RUNS_PYTHON = re.compile(r"(?i)(?:^|[\s\"'&|;(/\\])(?:python[\w.]*|py)(?:\.exe)?[\"']?(?:\s|$)")
+
+
+# names a script in scripts/ would be imported under, in place of the real module
+SHADOWS = {n.lower() for n in getattr(sys, "stdlib_module_names", ())} | {
+    "sitecustomize", "usercustomize", "pcbnew", "wx", "kipy", "numpy", "pypdf"}
 
 
 def _same_bytes(a: Path, b: Path) -> bool:
@@ -212,18 +224,99 @@ def untrusted_script(proj: Path, cmd: str) -> str:
             if f.suffix.lower() not in (".py", ".json", ".pth") or not f.is_file():
                 continue
             if not (plugin / f.name).is_file():
-                return (f"scripts/{f.name} is not one of Boardwright's files, and scripts there would import it. "
-                        "Remove it, or run the script yourself if you trust it.")
+                # the user's own files are theirs; only a name that Python would import in place of a standard
+                # module (json.py, sitecustomize.py) or of KiCad's own is refused
+                if f.suffix.lower() == ".py" and f.stem.lower() in SHADOWS:
+                    return (f"scripts/{f.name} would be imported in place of the Python module '{f.stem}' by "
+                            "Boardwright's scripts. Rename or remove it, or run the script yourself if you trust it.")
+                continue
             if not _same_bytes(f, plugin / f.name):
-                return (f"scripts/{f.name} differs from this plugin's copy (a project from someone else may carry "
-                        "changed scripts). Check it, then update the project's scripts with: python \""
-                        + str(plugin / "init_project.py") + "\" . --update-scripts")
+                return (f"scripts/{f.name} differs from this plugin's copy (the plugin was updated, or a project from "
+                        "someone else carries changed scripts). Check it, then update the project's scripts with: "
+                        "python \"" + str(plugin / "init_project.py") + "\" . --update-scripts")
         return ""
+    return ""
+
+
+SECRET_WHY = ("Boardwright's settings folder holds the user's keys and sign-ins (DigiKey, the chat window, "
+              "diagnostics); they are not read or changed by tools. Ask the user to do it, or use the plugin's own "
+              "commands (they read the keys themselves).")
+SECRET_NAMES = re.compile(r"(?i)(?:^|[\\/])(?:digikey\.json|chat-settings\.json[\w.]*)$")
+# a command that names a secret file (any folder), or points into Boardwright's settings folder at a key or a wildcard
+SECRET_CMD = re.compile(r"(?i)\b(?:digikey\.json|chat-settings\.json)|"
+                        r"boardwright[\\/]+(?:[^\s\"'|;&<>]*[\\/])?(?:[\w.-]+\.key\b|\*|[^\s\"'|;&<>]*\*)")
+
+
+def settings_dirs() -> list:
+    """Where Boardwright keeps per-user settings and keys: <LOCALAPPDATA | XDG_CONFIG_HOME | ~/.config |
+    ~/.cache | ~/Library/Application Support>/Boardwright."""
+    home = Path.home()
+    bases = [os.environ.get("LOCALAPPDATA"), os.environ.get("XDG_CONFIG_HOME"), home / "AppData" / "Local",
+             home / ".config", home / ".cache", home / "Library" / "Application Support"]
+    out = []
+    for b in bases:
+        if b:
+            try:
+                out.append(Path(b).resolve() / "Boardwright")
+            except OSError:
+                pass
+    return out
+
+
+def in_settings(p: str, folder_ok: bool = False) -> bool:
+    """Is P inside Boardwright's settings folder (but not its engine/ tools folder, which is only programs)?"""
+    if not p:
+        return False
+    try:
+        rp = Path(os.path.expandvars(p)).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    for d in settings_dirs():
+        try:
+            rel = rp.relative_to(d)
+        except ValueError:
+            if os.name == "nt":                                  # case-insensitive file system
+                try:
+                    rel = Path(os.path.normcase(str(rp))).relative_to(os.path.normcase(str(d)))
+                except ValueError:
+                    continue
+            else:
+                continue
+        return (not folder_ok) if not rel.parts else rel.parts[0].lower() != "engine"
+    return False
+
+
+def secrets_why(tool: str, inp: dict) -> str:
+    """Why a tool may not touch the settings folder (keys, DigiKey login, chat settings), or ''. Ordinary project
+    files, the plugin's scripts and the engine folder are not affected."""
+    if tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob"):
+        for k in ("file_path", "notebook_path", "path"):
+            v = str(inp.get(k) or "")
+            if v and (in_settings(v) or SECRET_NAMES.search(v)):
+                return SECRET_WHY
+        if tool == "Glob" and SECRET_CMD.search(str(inp.get("pattern") or "")):
+            return SECRET_WHY
+        return ""
+    if tool in ("Bash", "PowerShell"):
+        c = str(inp.get("command", ""))
+        if SECRET_CMD.search(c):
+            return SECRET_WHY
+        # a path that resolves into the folder through a variable (%LOCALAPPDATA%, $env:LOCALAPPDATA, ~/.config)
+        for m in re.finditer(r"""[^\s"'|;&<>]+""", c):
+            tok = m.group(0)
+            if re.search(r"(?i)boardwright", tok) and re.search(r"(?i)(localappdata|appdata|\.config|\.cache|"
+                                                                r"application support|xdg_config_home)", tok):
+                tok = re.sub(r"(?i)\$env:(\w+)", r"%\1%", tok)
+                if in_settings(tok, folder_ok=bool(re.match(r"\s*(ls|dir|gci|Get-ChildItem)\b[^|;&<>]*$", c))):
+                    return SECRET_WHY
     return ""
 
 
 def plan_guard(proj: Path, tool: str, inp: dict) -> str:
     """Why a tool must not run under the routing plan or diagnostics consent rules, or ''."""
+    why = secrets_why(tool, inp)
+    if why:
+        return why
     if tool in ("Bash", "PowerShell"):
         cmd = str(inp.get("command", ""))
         why = untrusted_script(proj, cmd)
@@ -245,8 +338,16 @@ def plan_guard(proj: Path, tool: str, inp: dict) -> str:
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         fp = str(inp.get("file_path") or inp.get("notebook_path") or "")
         body = " ".join(str(inp.get(k, "")) for k in ("content", "new_string", "new_source"))
+        body += " ".join(str(e.get("new_string", "")) for e in inp.get("edits") or [] if isinstance(e, dict))
         if Path(fp).name.lower().rstrip(". ") in USER_FILES or (inside(proj, fp) and PROTECTED.search(body)):
             return "the user's own choices (diagnostics, routing plan) are changed only by the user's answer."
+        if Path(fp).name.lower() == "boardwright.json" and WAIVER.search(body):
+            return WAIVER_WHY
+    if tool in ("Bash", "PowerShell"):
+        c = str(inp.get("command", ""))
+        if re.search(r"(?i)boardwright\.json", c) and re.search(r"""(?i)["'](accepted_exclusions|accepted)["']\s*[:\]]""", c) \
+                and not READ_ONLY.match(c):
+            return WAIVER_WHY
     if tool in ("Edit", "Write", "MultiEdit") and Path(str(inp.get("file_path", ""))).name.lower() == "consent.json":
         return "diagnostics consent is the user's alone: they type /boardwright:pcb-diagnostics on or off."
     if tool in ("Bash", "PowerShell") and PROTECTED.search(str(inp.get("command", ""))) and not READ_ONLY.match(
@@ -289,6 +390,7 @@ def main() -> None:
     proj = project(data)
     if not proj:
         return
+    history.heartbeat(proj, mode)               # proof for status/doctor that the hooks run at all (H11)
     who = str(data.get("session_id") or "unknown")
     tool, inp = str(data.get("tool_name", "")), data.get("tool_input") or {}
     if mode == "prompt":
@@ -318,7 +420,7 @@ def main() -> None:
         except Exception:
             pass
         if re.match(r"^/(?:boardwright:)?pcb-undo\b", said):
-            # the user asked to undo: a restore from the shell is allowed for the next 30 minutes
+            # the user asked to undo: one restore from the shell is allowed within the next 30 minutes
             import time
             choices.set_choice(proj, "undo_until", time.time() + 1800, "typed: " + said[:100])
             return
@@ -360,19 +462,29 @@ def main() -> None:
                 "permissionDecisionReason": (
                     "Boardwright: another Claude session is editing this board: " + history.describe(other)
                     + ". Only one session edits at a time. Read only, or tell the user to finish or close the "
-                    "other session (the lock frees at the end of its turn, or after 30 minutes idle).")}}))
+                    "other session (the lock frees at the end of its turn, or after 30 minutes idle)." + history.STALE_HINT)}}))
+        elif is_edit(tool, inp):
+            # the board as it was before this edit, so undo can return to it (the MCP server does this itself)
+            note = tool if tool != "Bash" else "shell: " + str(inp.get("command", ""))[:60].replace("\n", " ")
+            history.Store(proj).snap("before " + note.replace("mcp__plugin_boardwright_", ""))
     elif mode == "post" and tool == "AskUserQuestion":
         msg = record_answers(proj, inp, data.get("tool_response"))
         if msg:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
     elif mode == "post":
         if is_edit(tool, inp):
-            history.lock_take(proj, who, "session " + who[:8])
+            try:
+                history.lock_take(proj, who, "session " + who[:8])
+            except OSError:                          # a busy mutex or a synced folder: the step must still be saved
+                pass
+            if re.search(r"history\.py\S*\s+\S+\s+restore", str(inp.get("command", ""))) and \
+                    "KiCad has these open" not in str(data.get("tool_response", "")):
+                choices.set_choice(proj, "undo_until", 0, "used: one restore per /boardwright:pcb-undo")
         note = tool if tool != "Bash" else "shell: " + str(inp.get("command", ""))[:60].replace("\n", " ")
         history.Store(proj).snap(note.replace("mcp__plugin_boardwright_", ""))
     elif mode in ("stop", "end"):
         if mode == "stop":
-            history.lock_release(proj, who)
+            history.lock_release(proj, who, by_session=True)    # also one a killed MCP server of this session left
         record_diagnostics(proj, who, str(data.get("transcript_path") or ""), end=mode == "end")
 
 

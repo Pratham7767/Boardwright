@@ -97,9 +97,11 @@ def main():
         size = len(json.dumps(lst, separators=(",", ":")))
         print(f"     tools/list: {len(names)} tools, {size} characters")
         want = {"status", "check", "find", "edit", "place", "route", "history", "plan", "fab", "lifecycle",
-                "diagnostics", "engine", "setup", "digest", "export"}
+                "diagnostics", "engine", "setup", "digest", "export", "guide", "read"}
         check("tools/list has the expected names", set(names) == want, ",".join(names))
-        check("tools/list under 6,000 characters", size < 6000, str(size))
+        # every client sends the tool list with each request: keep it small. 6,800 since guide and read (17 tools),
+        # which let any MCP client (ChatGPT's Codex, Cursor) follow the skills without Claude Code.
+        check("tools/list under 6,800 characters", size < 6800, str(size))
         banned = ("approve", "consent", "restore", "reject", "undo", "choice", "waive", "upload", "send", "order", "publish")
         check("no new action offers a user decision or a send",
               not [w for t in lst["tools"] for w in banned

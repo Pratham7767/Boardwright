@@ -16,6 +16,7 @@ CHECKS
  S5 power_in net has a source (cheap sanity)        S6 IC power pins have a capacitor
  S7 duplicate or "?" references                     S8 two-pin diode/LED/polarised cap shorted
  S9 net names differing only by case or leading "/"
+ S0 no components at all (empty or unsaved schematic)
 """
 import json
 import os
@@ -37,6 +38,7 @@ for _s in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_gates import find_kicad_cli  # noqa: E402
+from bw_project import kicad_files  # noqa: E402
 
 MAX_STDOUT_ROWS = 60
 MPN_NAMES = ("mpn", "mfr part", "manufacturer_part_number", "manufacturer part number")
@@ -52,7 +54,7 @@ class SetupError(Exception):
 def find_root_schematic(project):
     stems = set()
     for pattern in ("*.kicad_pro", "*.kicad_pcb"):
-        found = sorted(project.glob(pattern))
+        found = kicad_files(project, pattern[1:])      # not KiCad's _autosave-* / backup files
         if len(found) > 1:
             raise SetupError(f"more than one {pattern} in {project}; cannot pick the project")
         stems.update(p.stem for p in found)
@@ -159,8 +161,69 @@ def stock_footprint_dirs(cli):
         if re.fullmatch(r"KICAD\d*_FOOTPRINT_DIR", var) and val:
             dirs.append(Path(val))
     base = Path(cli).resolve().parent.parent
-    dirs.append(base / "share" / "kicad" / "footprints")
+    dirs.append(base / "share" / "kicad" / "footprints")                  # Windows and Linux installs
+    dirs.append(base / "SharedSupport" / "footprints")                    # macOS: KiCad.app/Contents/SharedSupport
+    dirs.append(Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints"))
+    dirs.append(Path("/usr/share/kicad/footprints"))
     return [d for d in dirs if d.is_dir()]
+
+
+def global_fp_lib_tables(environ=None, home=None, platform=None):
+    """KiCad's per-user fp-lib-table files that exist (version 10.0 first, then 9.0): the user's own libraries and
+    the stock ones are listed there, not in the project's table."""
+    environ = os.environ if environ is None else environ
+    home = Path(home) if home else Path.home()
+    platform = platform or sys.platform
+    roots = []
+    if environ.get("KICAD_CONFIG_HOME"):
+        roots.append(Path(environ["KICAD_CONFIG_HOME"]).parent)
+    if platform.startswith("win"):
+        appdata = environ.get("APPDATA")
+        roots.append(Path(appdata) / "kicad" if appdata else home / "AppData" / "Roaming" / "kicad")
+    elif platform == "darwin":
+        roots.append(home / "Library" / "Preferences" / "kicad")
+    else:
+        xdg = environ.get("XDG_CONFIG_HOME")
+        roots.append((Path(xdg) if xdg else home / ".config") / "kicad")
+    found = []
+    for root in roots:
+        for ver in ("10.0", "9.0"):
+            p = root / ver / "fp-lib-table"
+            if p.is_file() and p not in found:
+                found.append(p)
+    if environ.get("KICAD_CONFIG_HOME"):
+        p = Path(environ["KICAD_CONFIG_HOME"]) / "fp-lib-table"
+        if p.is_file() and p not in found:
+            found.insert(0, p)
+    return found
+
+
+def expand_uri(uri, project, stock=(), environ=None):
+    """Expand ${KIPRJMOD}, ${KICAD9_FOOTPRINT_DIR}, ${KICAD10_FOOTPRINT_DIR} and any ${ENV_VAR} in a library uri.
+    A KICADn_FOOTPRINT_DIR that is not set in the environment is taken as the stock footprint folder. A variable
+    that stays unknown is left in the text (the library then counts as not found)."""
+    environ = os.environ if environ is None else environ
+
+    def sub(m):
+        name = m.group(1)
+        if name == "KIPRJMOD":
+            return str(project)
+        if environ.get(name):
+            return environ[name]
+        if re.fullmatch(r"KICAD\d*_FOOTPRINT_DIR", name) and stock:
+            return str(stock[0])
+        return m.group(0)
+    return re.sub(r"\$\{([^}]+)\}", sub, uri)
+
+
+def library_paths(project, stock, environ=None, global_tables=None):
+    """{library name: folder} from the global tables, then the project's (the project's wins)."""
+    paths = {}
+    tables = global_fp_lib_tables(environ) if global_tables is None else global_tables
+    for table in list(tables) + [project / "fp-lib-table"]:
+        for name, uri in read_lib_table(table).items():
+            paths[name] = Path(expand_uri(uri, project, stock, environ))
+    return paths
 
 
 def pads_of(path, cache):
@@ -171,12 +234,13 @@ def pads_of(path, cache):
 
 
 def find_footprint(fp, project, project_libs, stock, ):
+    """project_libs: {library: folder} from library_paths(). A library in no table, or whose folder is missing,
+    is not found here (the caller reports it); the stock folders are the last resort."""
     if ":" not in fp:
         return None
     lib, name = fp.split(":", 1)
     if lib in project_libs:
-        uri = project_libs[lib].replace("${KIPRJMOD}", str(project))
-        cand = Path(uri) / f"{name}.kicad_mod"
+        cand = Path(project_libs[lib]) / f"{name}.kicad_mod"
         if cand.exists():
             return cand
     for d in stock:
@@ -214,7 +278,8 @@ def run_checks(project, cli, comps, libparts, nets):
     # S2 datasheet files (heuristic)
     ds_dir = project / "datasheets"
     if ds_dir.is_dir():
-        files = [re.sub(r"[^a-z0-9]", "", p.name.lower()) for p in ds_dir.rglob("*") if p.is_file()]
+        files = [re.sub(r"[^a-z0-9]", "", p.name.lower()) for p in ds_dir.rglob("*")
+                 if p.is_file() and p.suffix.lower() == ".pdf"]      # not .index/*.txt or *.facts.md leftovers
         for c in checked:
             if ref_prefix(c["ref"]) in S2_EXEMPT:
                 continue
@@ -234,8 +299,8 @@ def run_checks(project, cli, comps, libparts, nets):
                 F.add("S2", "WARN", c["ref"], f"no datasheet file matched (tried: {tried})")
 
     # S3 footprint vs pins
-    project_libs = read_lib_table(project / "fp-lib-table")
     stock = stock_footprint_dirs(cli)
+    project_libs = library_paths(project, stock)
     cache = {}
     for c in checked:
         if not c["footprint"]:
@@ -346,6 +411,8 @@ def main(argv):
         print(__doc__)
         return 2
     project = Path(args[0] if args else ".").resolve()
+    for _ext in (".json", ".md"):        # a setup error below must not leave the previous run's pass
+        (project / "reports" / ("sch-check" + _ext)).unlink(missing_ok=True)
     try:
         if not project.is_dir():
             raise SetupError(f"{project} is not a directory")
@@ -363,8 +430,11 @@ def main(argv):
         print(f"sch_check: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
-    rows = F.rows()
     n_comp = len([c for c in comps if not c["ref"].startswith("#")])
+    if n_comp == 0:
+        # nothing to check is not a pass: an empty or unsaved schematic would otherwise clear the gate
+        F.add("S0", "ERROR", sch.name, "the schematic has no components (empty, or not saved yet)")
+    rows = F.rows()
     summary = (f"components {n_comp}, nets {len(nets)}, "
                f"errors {F.count['ERROR']}, warnings {F.count['WARN']}")
 

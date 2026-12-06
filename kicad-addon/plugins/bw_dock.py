@@ -16,6 +16,7 @@ Standard library only.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from typing import Callable, Optional
@@ -45,19 +46,25 @@ if IS_WIN:
                     ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
 
-def _title_matches(title: str, project_name: str) -> bool:
-    """KiCad 10's PCB Editor title is "<board> — PCB Editor" (a leading '*' when unsaved)."""
+def _title_matches(title: str, names) -> bool:
+    """KiCad's PCB Editor title is "<board> — PCB Editor" (a leading '*' when unsaved; some versions add
+    the file path in [brackets]). `names` is one name or a collection of accepted board names (the board
+    file names in the project folder, and the folder name)."""
     t = title.strip().lstrip("*").strip()
     if not t.endswith("PCB Editor"):
         return False
-    if not project_name:
+    if isinstance(names, str):
+        names = [names]
+    names = [n.lower() for n in (names or []) if n]
+    if not names:
         return True
     # the whole board name must match: project "usb" must not dock to "usb-sensor-test — PCB Editor"
     board = t[: -len("PCB Editor")].rstrip(" —-").strip()
-    return board.lower() == project_name.lower()
+    board = re.sub(r"\s*\[[^\]]*\]\s*$", "", board).strip()
+    return board.lower() in names
 
 
-def find_pcb_editor(project_name: str) -> Optional[int]:
+def find_pcb_editor(project_name) -> Optional[int]:
     """The PCB Editor window for this project: a Win32 HWND, an X11 window id, or None."""
     if IS_WIN:
         found = []
@@ -91,7 +98,7 @@ def find_pcb_editor(project_name: str) -> Optional[int]:
 class Dock:
     """Keeps a wx.Frame docked to the PCB Editor. Call attach(), then poll() on a timer (the chat does)."""
 
-    def __init__(self, frame, project_name: str, width: int = 420,
+    def __init__(self, frame, project_name, width: int = 420,
                  on_change: Optional[Callable[[bool], None]] = None):
         self.frame = frame
         self.name = project_name
@@ -99,6 +106,7 @@ class Dock:
         self.on_change = on_change
         self.target: Optional[int] = None
         self.saved_target_rect = None          # the PCB Editor's rect before we made room
+        self.made_room_rect = None             # the rect we gave it (None when we did not resize it)
         self.saved_maximized = False
         self.last_rect = None
         self.docked = False
@@ -180,6 +188,7 @@ class Dock:
         if not rect or not work:
             return False
         self.saved_target_rect = rect
+        self.made_room_rect = None
         self.saved_maximized = bool(IS_WIN and u32.IsZoomed(hwnd))
         # make room when the PCB Editor reaches the screen's right edge
         if rect[2] + self.width > work[2]:
@@ -189,6 +198,7 @@ class Dock:
             top = work[1] if self.saved_maximized else rect[1]
             bottom = work[3] if self.saved_maximized else rect[3]
             self._move(hwnd, left, top, work[2] - self.width - left, bottom - top)
+            self.made_room_rect = self._rect(hwnd)
         self._own(True)
         self.docked = True
         self.last_rect = None
@@ -204,11 +214,20 @@ class Dock:
         self.docked = False
         try:
             self._own(False)
-            if restore and self.target and self._alive(self.target) and self.saved_target_rect:
+            # give KiCad its old size back only if we resized it and the user has not resized it since;
+            # if the user only moved it, it keeps the new place and gets its old size there
+            now = self._rect(self.target) if (restore and self.target) else None
+            made = self.made_room_rect
+            same_size = bool(now and made) and \
+                (now[2] - now[0], now[3] - now[1]) == (made[2] - made[0], made[3] - made[1])
+            if same_size and self.saved_target_rect:
                 l, t, r, b = self.saved_target_rect
-                self._move(self.target, l, t, r - l, b - t)
-                if self.saved_maximized and IS_WIN:
-                    u32.ShowWindow(self.target, 3)            # SW_MAXIMIZE
+                if now == made:
+                    self._move(self.target, l, t, r - l, b - t)
+                    if self.saved_maximized and IS_WIN:
+                        u32.ShowWindow(self.target, 3)        # SW_MAXIMIZE
+                else:
+                    self._move(self.target, now[0], now[1], r - l, b - t)
         finally:
             self.target = None
             if self.on_change:
@@ -218,12 +237,15 @@ class Dock:
         """Follow the PCB Editor. Called on a short timer while docked."""
         if not self.docked or not self.target:
             return
-        if not self._alive(self.target):
+        if IS_WIN and not u32.IsWindow(self.target):
             self.detach(restore=False)          # KiCad closed: stay open as a normal window
             return
         if IS_WIN and u32.IsIconic(self.target):
             return                              # minimised: the owner takes the chat with it
-        rect = self._rect(self.target)
+        rect = self._rect(self.target)          # one call per tick (on X11 this runs xdotool)
+        if rect is None and not IS_WIN:
+            self.detach(restore=False)
+            return
         if not rect or rect == self.last_rect:
             return
         self.last_rect = rect

@@ -20,8 +20,14 @@ with Freerouting, which stops at the time limit and keeps what it routed; checks
 against the project as it was: a net whose new copper adds a DRC error is dropped and the rest is checked again
 (so one bad net does not throw away a stage); copies the result .kicad_pcb (only that file) over the project's;
 writes reports/engine.json and reports/engine.md. Mains and hazardous nets are never routed by the engine; fast nets
-(USB and the like) only with --allow-fast. Exit 0 all connections routed and no new errors, 1 leftovers
-remain, 2 setup problem.
+(USB and the like) only with --allow-fast. Exit 0 no new DRC error (leftover connections, listed as
+"Leftovers for Claude", are the normal hand-over, not a failure), 1 new DRC errors, or routing was needed and no
+stage was accepted (nothing was routed), 2 setup problem.
+
+--minutes N is the limit of EACH stage, not of the run (default 10): the pair router runs once per size group,
+skew limit and chunk of 12 pairs, then come KiCadRoutingTools, Freerouting (up to 4 rounds on a big board, each
+2 x N minutes) and the leftovers pass, each followed by DRC checks. The whole run takes a multiple of N; a
+progress line per finished stage goes to stderr. Freerouting always gets at least 1 minute.
 """
 from __future__ import annotations
 
@@ -33,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -41,8 +48,11 @@ sys.path.insert(0, str(HERE))
 from bw_project import SetupError, board_nets, load_config, md_table, project_files, write_report  # noqa: E402
 
 NOT_INSTALLED = ("the engine tools are not installed: run scripts/setup_engine.ps1 (Windows) or scripts/setup_engine.sh (Linux, macOS) from the plugin, the installer, or Install engine in the chat's Setup")
+# What kicad-cli and the routers never read: history, fab files, datasheets, notes, 3D models, documents and images
+# (a project with STEP models and PDFs was copied dozens of times per run, and copies under %TEMP% hit MAX_PATH).
 COPY_IGNORE = shutil.ignore_patterns("fab", ".boardwright", ".git", "reports", "*.lck", "*-backups", "__pycache__",
-                                     "datasheets")
+                                     "datasheets", "research_notes", "docs", "*.3dshapes", "*.step", "*.stp",
+                                     "*.wrl", "*.glb", "*.pdf", "*.png", "*.jpg", "*.jpeg", "*.zip", "$tempfile$*")
 
 
 class Setup(Exception):
@@ -59,6 +69,34 @@ def engine_dir() -> Path:
     return Path.home() / ".local" / "share" / "boardwright" / "engine"
 
 
+def freerouting_native(tools: dict) -> str | None:
+    """The native Freerouting build, when one is installed."""
+    cli = tools.get("freerouting_cli")
+    return cli if cli and Path(cli).is_file() else None
+
+
+def freerouting_jar_ok(tools: dict) -> bool:
+    """Java and the jar are both there, so the jar can stand in for a native build that fails."""
+    return bool(tools.get("java") and tools.get("freerouting_jar") and Path(tools["java"]).exists()
+                and Path(tools["freerouting_jar"]).exists())
+
+
+def freerouting_jar(tools: dict, heap_mb: int | None = None) -> list:
+    """The jar on Java; heap_mb caps the JVM's heap (-Xmx), the run's memory budget (fr_heap_mb)."""
+    return [tools["java"], *([f"-Xmx{int(heap_mb)}m"] if heap_mb else []), "-jar", tools["freerouting_jar"]]
+
+
+def freerouting_head(tools: dict, heap_mb: int | None = None) -> list:
+    """Freerouting's command: its native build when installed (the same router compiled ahead of time: identical
+    sessions on stickhub, cm5_minima and royalblue, about 6 s less start-up and warm-up per call, a sixth of the
+    CPU and a third of the memory; 2026-12-04), else the jar on Java. freerouting_stage retries a failed native
+    run with the jar (a wrong architecture, Gatekeeper, a lost exec bit, antivirus)."""
+    cli = freerouting_native(tools)
+    if cli:
+        return [cli]
+    return freerouting_jar(tools, heap_mb)
+
+
 def find_tools() -> dict:
     cfg = engine_dir() / "engine.json"
     if not cfg.is_file():
@@ -71,6 +109,8 @@ def find_tools() -> dict:
         t["krt"] = os.environ["BOARDWRIGHT_KRT_DIR"]
     if os.environ.get("BOARDWRIGHT_FREEROUTING_JAR"):     # another Freerouting build, e.g. to compare versions
         t["freerouting_jar"] = os.environ["BOARDWRIGHT_FREEROUTING_JAR"]
+    if os.environ.get("BOARDWRIGHT_FREEROUTING_JAR") or os.environ.get("BOARDWRIGHT_FR_JAVA"):
+        t.pop("freerouting_cli", None)                  # the jar on Java, e.g. to compare it with the native build
     for k in ("java", "freerouting_jar", "krt", "krt_python"):
         if not t.get(k) or not Path(t[k]).exists():
             raise Setup(NOT_INSTALLED + f" ('{k}' in engine.json points to nothing)")
@@ -89,7 +129,9 @@ def kicad_python() -> str:
 
 
 def sh(cmd, timeout=None, cwd=None, env=None) -> tuple:
-    """(returncode, output, timed_out, seconds); output is stdout and stderr together."""
+    """(returncode, output, timed_out, seconds); output is stdout and stderr together. The output goes to a log file,
+    not a pipe, so a helper that inherited it cannot keep this call waiting past its timeout; at the timeout, or when
+    this process is interrupted, the child and everything it started are killed (kill_tree)."""
     t0 = time.time()
     e = dict(os.environ, PYTHONIOENCODING="utf-8", **(env or {}))
     # Every Python started under the engine (KiCadRoutingTools starts KiCad's Python itself, e.g. to refill zones)
@@ -97,15 +139,32 @@ def sh(cmd, timeout=None, cwd=None, env=None) -> tuple:
     # would wait for a click.
     quiet_dir = str(Path(__file__).resolve().parent / "quiet_site")
     e["PYTHONPATH"] = quiet_dir + (os.pathsep + e["PYTHONPATH"] if e.get("PYTHONPATH") else "")
+    fd, name = tempfile.mkstemp(prefix="bwsh", suffix=".log")
+    os.close(fd)
+    log = Path(name)
     try:
-        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, cwd=cwd, env=e)
-        return r.returncode, (r.stdout or "") + (r.stderr or ""), False, time.time() - t0
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        return -1, out, True, time.time() - t0
-    except OSError as exc:
-        return -1, str(exc), False, time.time() - t0
+        with open(log, "w", encoding="utf-8", errors="replace") as fh:
+            try:
+                p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=e, stdout=fh, stderr=subprocess.STDOUT,
+                                     start_new_session=os.name != "nt")
+            except OSError as exc:
+                return -1, str(exc), False, time.time() - t0
+            timed_out = False
+            try:
+                p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill_tree(p)
+                timed_out = True
+            except BaseException:                     # interrupted: never leave the child running
+                kill_tree(p)
+                raise
+        out = log.read_text("utf-8", errors="replace")
+        return (-1 if timed_out else p.returncode), out, timed_out, time.time() - t0
+    finally:
+        try:
+            log.unlink()
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ DRC and board copies
@@ -119,6 +178,20 @@ def make_copy(proj: Path, dest: Path, board: Path | None = None) -> Path:
 
 
 UNC = re.compile(r"^Pad (\S+) \[(.*?)\] of (\S+) on ")
+# kicad-cli DRC runs one at a time, whatever number of variants and seeds are running side by side: each is a
+# big process, and nine at once swapped a 4 GB machine (the run's memory budget, with fr_heap_mb)
+DRC_LOCK = threading.Lock()
+_DRC_FAIL = threading.local()
+
+
+def drc_failure() -> str:
+    """Why this thread's last drc_full returned None ("" when it did not)."""
+    return getattr(_DRC_FAIL, "why", "") or ""
+
+
+def drc_error(prefix: str) -> "Setup":
+    """The Setup error for a DRC that could not run, with the cause drc_full recorded."""
+    return Setup(f"{prefix} ({drc_failure() or 'kicad-cli not found or failed'})")
 
 
 def drc_full(pcb: Path, refill: bool = False) -> dict | None:
@@ -127,16 +200,30 @@ def drc_full(pcb: Path, refill: bool = False) -> dict | None:
     the board (pcb must sit in a project copy: kicad-cli then applies the project's own rules file, which
     KiCad's Python refill did not, jetson)."""
     import bw_edit
+    _DRC_FAIL.why = ""
     cli = bw_edit.find_cli()
     if not cli:
+        _DRC_FAIL.why = "kicad-cli was not found"
         return None
     out = Path(tempfile.mkdtemp(prefix="bwengdrc")) / "drc.json"
+    log = out.with_name("drc.log")                  # a file, not a pipe: a timeout cannot hang on a helper's pipe
+    rc = None
     try:
-        subprocess.run([cli, "pcb", "drc", "--format", "json", "--severity-all",
-                        *(["--refill-zones", "--save-board"] if refill else []), "-o", str(out), str(pcb)],
-                       capture_output=True, timeout=1800)
+        with DRC_LOCK, open(log, "wb") as lf:
+            r = subprocess.run([cli, "pcb", "drc", "--format", "json", "--severity-all",
+                                *(["--refill-zones", "--save-board"] if refill else []), "-o", str(out), str(pcb)],
+                               stdout=lf, stderr=subprocess.STDOUT, timeout=1800)
+            rc = getattr(r, "returncode", None)
         d = json.loads(out.read_text("utf-8-sig"))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        _DRC_FAIL.why = "kicad-cli did not finish within 30 minutes"
+        return None
+    except (OSError, ValueError) as exc:
+        try:
+            tail = " | ".join(l for l in log.read_text("utf-8", errors="replace").splitlines() if l.strip())[-200:]
+        except OSError:
+            tail = ""
+        _DRC_FAIL.why = f"kicad-cli exit {rc}, no readable result ({type(exc).__name__}){': ' + tail if tail else ''}"
         return None
     finally:
         shutil.rmtree(out.parent, ignore_errors=True)
@@ -201,7 +288,7 @@ def choose(proj: Path, files: dict, open_map: dict, patterns: list, allow_fast: 
         names = board_nets(files["pcb"])
         cand = []
         for p in patterns:
-            hits = [n for n in names if fnmatch.fnmatchcase(n, p)]
+            hits = [n for n in names if n == p or fnmatch.fnmatchcase(n, p)]     # a name with [ ] is itself
             if not hits:
                 left[p] = "matches no net on the board"
             cand += [h for h in hits if h not in cand]
@@ -270,13 +357,15 @@ def krt_pattern(net: str) -> str:
 FROZEN: dict = {"nets": []}
 
 
-def guard_text(kpy: str, pcb: Path, out: Path) -> Path:
-    """out = pcb with keep-outs over its copper-layer text and the FROZEN nets' copper locked (see engine_kicad
-    textguard); pcb itself if that fails. Only the routers' working copies get this."""
+def guard_text(kpy: str, pcb: Path, out: Path, lock: list | None = None) -> Path:
+    """out = pcb with keep-outs over its copper-layer text and the FROZEN nets' copper (and `lock`'s) locked (see
+    engine_kicad textguard); pcb itself if that fails. Only the routers' working copies get this."""
     extra = []
-    if FROZEN["nets"]:
+    nets = set(FROZEN["nets"]) | set(lock or ())
+    out.with_suffix(".frozen.json").unlink(missing_ok=True)     # never a list left from an earlier run
+    if nets:
         extra = [out.with_suffix(".frozen.json")]
-        extra[0].write_text(json.dumps(sorted(FROZEN["nets"])), "utf-8")
+        extra[0].write_text(json.dumps(sorted(nets)), "utf-8")
     rc, _o, _t, _s = sh([kpy, "-I", HERE / "engine_kicad.py", "textguard", pcb, out, *extra], timeout=300)
     return out if rc == 0 and out.is_file() else pcb
 
@@ -324,18 +413,23 @@ def run_until(cmd, minutes: float, cwd: str, stop_file: Path | None = None, grac
             deadline = t0 + minutes * 60
             killed = False
             try:
-                p.wait(timeout=max(1.0, deadline - time.time()))
-            except subprocess.TimeoutExpired:
-                if stop_file is not None:
-                    stop_file.write_text("stop", "utf-8")
-                    try:
-                        p.wait(timeout=grace)
-                    except subprocess.TimeoutExpired:
+                try:
+                    p.wait(timeout=max(1.0, deadline - time.time()))
+                except subprocess.TimeoutExpired:
+                    if stop_file is not None:
+                        stop_file.write_text("stop", "utf-8")
+                        try:
+                            p.wait(timeout=grace)
+                        except subprocess.TimeoutExpired:
+                            kill_tree(p)
+                            killed = True
+                    else:
                         kill_tree(p)
                         killed = True
-                else:
+            except BaseException:                     # interrupted (Ctrl+C, an error elsewhere): no orphan router
+                if p.poll() is None:
                     kill_tree(p)
-                    killed = True
+                raise
         out = log.read_text("utf-8", errors="replace")
         return p.returncode, out, killed, time.time() - t0
     finally:
@@ -486,6 +580,33 @@ def pair_members(nets: list, board: list | None = None) -> list:
     return sorted(out)
 
 
+def pair_key(n: str, have) -> str:
+    """The name the two members of n's pair share (the net without its P/N, DP/DM or +/- end) when its partner is in
+    HAVE, else n itself. One rule for every user, so /USB_DP and /USB_DN (found as a pair through the plain P/N end)
+    get the same key, not /USB and /USB_D."""
+    for a, b in PAIR_ENDS:
+        for x, y in ((a, b), (b, a)):
+            if n.endswith(x) and n[:-len(x)] + y in have:
+                return n[:-len(x)]
+    return n
+
+
+def drop_blocked_pairs(pair_nets: list, left: dict) -> tuple:
+    """(pair_nets without every pair that has a member the engine must not route, {net: why} for the dropped nets
+    that were not in `left` yet). A pair's partner is any board net with the matching name, so it never went
+    through choose(): hazardous, plan-blocked and --allow-fast-less partners are caught here. A partner that
+    is only 'nothing to join' (already routed) is fine."""
+    have = set(pair_nets)
+    blocked = {n: left[n] for n in pair_nets if n in left and not left[n].startswith("nothing to join")}
+    if not blocked:
+        return list(pair_nets), {}
+    why_key = {pair_key(n, have): w for n, w in blocked.items()}
+    kept = [n for n in pair_nets if pair_key(n, have) not in why_key]
+    extra = {n: f"its pair partner is left out ({why_key[pair_key(n, have)][:80]}): the pair is not routed"
+             for n in pair_nets if pair_key(n, have) in why_key and n not in left}
+    return kept, extra
+
+
 def accepted_pairs(report: dict) -> list:
     """[p, n, p, n ...] of the pair router's report that may be merged: pairs routed coupled the whole way with
     both members complete. Not a pair it routed as two single tracks, even one it calls electrically short: that
@@ -493,6 +614,57 @@ def accepted_pairs(report: dict) -> list:
     return [n for pr in report.get("pair_reports", [])
             if pr.get("outcome") == "coupled" and not pr.get("incomplete_members")
             for n in (pr["p_net"], pr["n_net"])]
+
+
+def pair_records(report: dict, limit: float = 0.0) -> list:
+    """One record per pair in the pair router's report: its outcome, why it failed, and for routed copper KiCad's
+    measures (coupled length, P/N skew, from the report's "copper") against the skew limit: `limit` (the project's)
+    or else the tolerance the router matched to (a .kicad_dru skew rule, else its default)."""
+    tol = {m.get("pair"): m.get("tolerance_mm") for m in report.get("intra_pair_matching") or []}
+    out = []
+    for pr in report.get("pair_reports") or []:
+        c = pr.get("copper") or {}
+        lim = limit or tol.get(pr.get("pair"))
+        skew = c.get("skew_mm")
+        inc = pr.get("incomplete_members") or []
+        out.append({"nets": [pr["p_net"], pr["n_net"]], "outcome": pr.get("outcome") or "unknown",
+                    "why": pr.get("failure_reason") or (f"not connected: {', '.join(inc)}" if inc else ""),
+                    "coupled_mm": c.get("coupled_mm"),
+                    "length_mm": max(c.get("length_p_mm") or 0.0, c.get("length_n_mm") or 0.0) or None,
+                    "skew_mm": skew, "limit_mm": lim,
+                    # only a coupled pair can be merged, so only its skew is a finding
+                    "over_limit": pr.get("outcome") == "coupled" and skew is not None and lim is not None
+                    and skew > lim + 1e-6})
+    return out
+
+
+def pair_limits(proj: Path) -> dict:
+    """{net: max P/N skew mm} for the pairs boardwright.json's high_speed.pairs gives a max_skew_mm."""
+    try:
+        hs = load_config(proj).get("high_speed") or {}
+    except SetupError:
+        return {}
+    return {n: float(pr["max_skew_mm"]) for pr in (hs.get("pairs") if isinstance(hs, dict) else None) or []
+            if isinstance(pr, dict) and pr.get("max_skew_mm") is not None for n in (pr.get("p"), pr.get("n")) if n}
+
+
+def by_limit(nets: list, limits: dict) -> list:
+    """[(skew limit or 0.0, [nets])]: one pair router run matches every pair to one tolerance."""
+    out: dict = {}
+    for n in nets:
+        out.setdefault(limits.get(n, 0.0), []).append(n)
+    return sorted(out.items())
+
+
+def pair_layer_args(layout: dict | None, layers: tuple = ()) -> list:
+    """--layers and one --layer-costs for the pair router: -1 (closed) for plane layers and, when the run has its
+    own layer group, for layers outside it. Without --layers the router uses F.Cu and B.Cu only."""
+    if not layout or not layout.get("copper") or not (layout.get("planes") or layers):
+        return []
+    cu, std = layout["copper"], layout.get("standard") or layout["copper"]
+    planes = layout.get("planes") or {}
+    return ["--layers", *std, "--layer-costs",
+            *["-1" if cu[i] in planes or (layers and std[i] not in layers) else "1.0" for i in range(len(std))]]
 
 
 def pair_groups(sizes_file: str, pairs: list, layout: dict) -> list:
@@ -530,15 +702,16 @@ def pair_chunks(nets: list, size: int = PAIR_CHUNK) -> list:
     name so one interface's lanes stay together. The pair router keeps nothing when it runs out of time (it does
     not read the stop file), so a big group in one run can lose every pair."""
     base: dict = {}
+    have = set(nets)
     for n in nets:
-        b = next((n[:-len(x)] for a, c in PAIR_ENDS for x in (a, c) if n.endswith(x)), n)
-        base.setdefault(b, []).append(n)
+        base.setdefault(pair_key(n, have), []).append(n)
     keys = sorted(base)
     return [[n for k in keys[i:i + size] for n in sorted(base[k])] for i in range(0, len(keys), size)]
 
 
 def pairs_stage(tools: dict, kpy: str, base: Path, work: Path, nets: list, minutes: float, proj: Path,
-                layout: dict | None = None, layers: tuple = (), width: float = 0.0, gap: float = 0.0) -> dict:
+                layout: dict | None = None, layers: tuple = (), width: float = 0.0, gap: float = 0.0,
+                skew: float = 0.0) -> dict:
     """Differential pairs routed together by KiCadRoutingTools' pair router, strict like the others. Only the
     pairs it reports as coupled with both members complete are offered for the merge ("coupled"); a pair it
     routed partly, or as two single tracks, is left open (half a pair routed alone is worse than none)."""
@@ -552,15 +725,12 @@ def pairs_stage(tools: dict, kpy: str, base: Path, work: Path, nets: list, minut
     for flag, key in (("--board-edge-clearance", "edge_um"), ("--hole-to-hole-clearance", "hole_to_hole_um")):
         if r.get(key):
             cmd += [flag, f"{r[key] / 1000:.4f}"]
-    if layout and layout.get("planes") and layout.get("copper"):
-        cmd += ["--layers", *(layout.get("standard") or layout["copper"]),
-                "--layer-costs", *["-1" if l in layout["planes"] else "1.0" for l in layout["copper"]]]
+    cmd += pair_layer_args(layout, layers)
+    # P/N skew matched: to the project's limit, else a .kicad_dru skew rule (within_diff_pairs), else 0.1 mm
+    cmd += ["--diff-pair-intra-match", *(["--length-match-tolerance", f"{skew:g}"] if skew else [])]
     if width and gap:
         # the project's rule sizes: the router's default reads the Default class (5 mm placeholders on jetson)
         cmd += ["--track-width", f"{width:g}", "--diff-pair-gap", f"{gap:g}"]
-    if layers and layout and layout.get("copper"):
-        std = layout.get("standard") or layout["copper"]
-        cmd += ["--layer-costs", *["1.0" if l in layers else "-1" for l in std]]
     cmd += os.environ.get("BOARDWRIGHT_PAIRS_ARGS", "").split()           # extra settings, for experiments
     # the pair router does not read the stop file: at the limit it is killed and nothing is kept
     rc, out, killed, secs = run_until(cmd, minutes, str(router))
@@ -570,6 +740,8 @@ def pairs_stage(tools: dict, kpy: str, base: Path, work: Path, nets: list, minut
     except (OSError, ValueError):
         report = {}
     res["coupled"] = accepted_pairs(report)
+    res["pairs"] = pair_records(report, skew) or [
+        {"nets": m, "outcome": "timed out" if killed else "no report", "why": ""} for m in pair_chunks(nets, 1)]
     if killed:
         res["error"] = f"timed out after {minutes:g} minutes"
     elif not raw.is_file():
@@ -592,11 +764,11 @@ def net_sizes(tools: dict, pcb: Path, nets: list, pairs: list, out: Path) -> str
     out.parent.mkdir(parents=True, exist_ok=True)
     req = out.with_suffix(".req.json")
     mate = {}
+    have = set(pairs)
     for n in pairs:
-        for a, b in PAIR_ENDS:
-            if n.endswith(a) or n.endswith(b):
-                mate[n] = n[:-len(a if n.endswith(a) else b)]
-                break
+        k = pair_key(n, have)
+        if k != n:
+            mate[n] = k
     req.write_text(json.dumps({"nets": list(nets), "pairs": mate}), "utf-8")
     rc, _o, _t, _s = sh([tools["krt_python"], "-I", HERE / "engine_rules.py", Path(tools["krt"]) / "py_router",
                          pcb, req, out], timeout=900)
@@ -637,12 +809,13 @@ def import_ok(rc: int, out: str, raw: Path) -> bool:
 
 
 def freerouting_stage(tools: dict, kpy: str, base: Path, work: Path, minutes: float, rules: dict | None = None,
-                      seed: int = 1, planes: dict | None = None) -> dict:
+                      seed: int = 1, planes: dict | None = None, lock: list | None = None,
+                      heap_mb: int | None = None) -> dict:
     work.mkdir(parents=True, exist_ok=True)
     dsn, ses, raw = work / "fr.dsn", work / "fr.ses", work / "fr_raw.kicad_pcb"
     res = {"engine": "freerouting", "seconds": 0.0, "raw": None}
     t0 = time.time()
-    guarded = guard_text(kpy, base, work / "fr_guarded.kicad_pcb")
+    guarded = guard_text(kpy, base, work / "fr_guarded.kicad_pcb", lock)
     rc, out, _t, _s = sh([kpy, "-I", HERE / "engine_kicad.py", "dsn", guarded, dsn], timeout=300)
     if rc != 0 or not dsn.is_file():
         res["error"] = "KiCad could not export the Specctra DSN: " + out.strip()[-200:]
@@ -655,11 +828,27 @@ def freerouting_stage(tools: dict, kpy: str, base: Path, work: Path, minutes: fl
         for lay in planes:
             txt = re.sub(r"(\(layer " + re.escape(lay) + r"\s*\(type )\w+\)", r"\1power)", txt)
         dsn.write_text(txt, "utf-8")
+    # What KiCad's export gets wrong for the routers (engine_dsn): the larger clearance between two net classes.
+    # A margin on every clearance (fastroute adds 5 um: routers model round ends as polygons, KiCad's DRC measures
+    # circles) is off: with 5 um Freerouting alone left 118 open on royalblue against 103 without, and no DRC error
+    # needed it (2026-12-04). BOARDWRIGHT_FR_MARGIN=<um> turns it on, to measure it again.
+    import engine_dsn
+    mu = os.environ.get("BOARDWRIGHT_FR_MARGIN", "0")
+    txt, res["dsn_edits"] = engine_dsn.prepare(dsn.read_text("utf-8", errors="replace"),
+                                               float(mu) if mu.replace(".", "", 1).isdigit() else 0.0)
+    dsn.write_text(txt, "utf-8")
     # Freerouting's own time limit: when it is reached Freerouting stops and still saves what it routed
     # (tested with 2.5.0). The outer limit only catches a hang.
     secs = max(60, int(minutes * 60))
     limit = f"{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}"
-    cmd = [tools["java"], "-jar", tools["freerouting_jar"], "-de", dsn, "-do", ses, "--gui.enabled=false",
+    # BOARDWRIGHT_FASTROUTE: fastroute.exe (a Rust port of Freerouting, same DSN/SES and options) in its place,
+    # to compare the two; its --max-time stops it and keeps the best result, like job_timeout
+    fast = os.environ.get("BOARDWRIGHT_FASTROUTE")
+    head = [fast, f"--max-time={secs}"] if fast else freerouting_head(tools, heap_mb)
+    runner = "fastroute" if fast else ("native" if freerouting_native(tools) else "jar")
+    # file names relative to the work folder (the process's cwd): a native build that reads its arguments in the ANSI
+    # code page cannot open a path with non-ASCII characters (a user profile or %TEMP% named in Chinese)
+    cmd = ["-de", dsn.name, "-do", ses.name, "--gui.enabled=false",
            "--router.autorouter.max_passes=30", f"--router.job_timeout={limit}", "--router.optimizer.enabled=false",
            # no narrowing of tracks near small pads (it went under the board's minimum width: video benchmark),
            # and Freerouting's own clearance checks on
@@ -688,10 +877,31 @@ def freerouting_stage(tools: dict, kpy: str, base: Path, work: Path, minutes: fl
         cmd.append(f"--router.neck_width_um={int(-(-rules['min_width_um'] // 1))}")
     else:
         cmd.append("--router.neck_width_um=10000")
+    if fast:
+        # fastroute's own keys: a floor for its neck-down (without it, with automatic_neckdown=false, its tracks went
+        # down to 0.4 um: stickhub, 29 nets dropped); one autorouting thread and no multi-start, like Freerouting
+        # here (the seeds and variants already run side by side)
+        if rules.get("min_width_um"):
+            cmd.append(f"--router.min_trace_width_um={int(-(-rules['min_width_um'] // 1))}")
+        cmd += ["--router.autorouter.max_threads=1", "--multi-start=1"]
     # past its limit Freerouting finishes the connection it is on and then writes the session: on jetson that took
     # more than 5 minutes once and the round was lost (round 15), so the hang guard allows 10
-    rc, out, timed_out, _s = sh(cmd, timeout=secs + 600, cwd=str(work),
-                                env={"FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS": "true"})
+    fr_env = {"FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS": "true"}
+    rc, out, timed_out, _s = sh(head + cmd, timeout=secs + 600, cwd=str(work), env=fr_env)
+    if runner == "native" and not timed_out and (rc != 0 or not ses.is_file()) and freerouting_jar_ok(tools):
+        # the native build failed (cannot start, non-zero exit, or no session): the same stage once more with the
+        # jar on Java. A session the native build did write before it failed is kept in case the jar writes none.
+        why = f"exit {rc}" if rc != 0 else "no session"
+        kept = ses.with_name("fr.native.ses")
+        if ses.is_file():
+            os.replace(ses, kept)
+        rc, out, timed_out, _s = sh(freerouting_jar(tools, heap_mb) + cmd, timeout=secs + 600, cwd=str(work),
+                                    env=fr_env)
+        runner = f"jar (the native build failed: {why})"
+        if kept.is_file() and not ses.is_file():
+            os.replace(kept, ses)
+            runner = f"native (failed with {why}, wrote a session; the jar wrote none)"
+    res["runner"] = runner
     res["seconds"] = round(time.time() - t0, 1)
     res["edge_rule_applied"] = "copper-to-edge clearance override" in out.lower() or None
     if timed_out:
@@ -701,7 +911,10 @@ def freerouting_stage(tools: dict, kpy: str, base: Path, work: Path, minutes: fl
         res["error"] = f"Freerouting wrote no session (exit {rc}): " + " | ".join(
             l for l in out.splitlines() if l.strip())[-200:]
         return res
-    rc, out, _t, _s = sh([kpy, "-I", HERE / "engine_kicad.py", "ses", base, ses, raw], timeout=600)
+    # the nets locked in the router's copy (guard_text's list) stay locked through the import, or KiCad drops them
+    locked = work / "fr_guarded.frozen.json"
+    rc, out, _t, _s = sh([kpy, "-I", HERE / "engine_kicad.py", "ses", base, ses, raw,
+                          *([locked] if locked.is_file() else [])], timeout=600)
     res["seconds"] = round(time.time() - t0, 1)
     if not import_ok(rc, out, raw):
         res["error"] = "KiCad could not import the Freerouting session: " + out.strip()[-200:]
@@ -828,10 +1041,70 @@ def cut(kpy: str, board: Path, base: Path, out: Path, items: dict) -> dict:
 
 
 CUTS_PER_NET = 3                                # local repairs of one net before it is dropped
+CORRIDOR_LINE = re.compile(r"^(\S+): (\d+)(?: of \d+)? track\(s\) (?:outside the corridor|on a corridor that is)")
+
+
+def corridor_counts(kpy: str, plan_file: Path, pcb: Path, folder: Path) -> dict | None:
+    """{corridor id: tracks outside it (or on it while it is not approved)} for PCB, from routing_plan.py verify
+    on a bare project folder holding the board and the plan; None when the check could not run."""
+    (folder / "reports").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pcb, folder / "board.kicad_pcb")
+    shutil.copyfile(plan_file, folder / "reports" / "routing-plan.json")
+    rc, out, timed_out, _s = sh([kpy, "-I", HERE / "routing_plan.py", folder, "verify"], timeout=600)
+    lines = out.splitlines()
+    if timed_out or rc not in (0, 1) or not any(l.startswith(("PASS", "FAIL")) for l in lines):
+        return None
+    found = {}
+    for line in lines:
+        m = CORRIDOR_LINE.match(line.strip())
+        if m:
+            found[m.group(1)] = int(m.group(2))
+    return found
+
+
+def corridor_violations(proj: Path, kpy: str, base_pcb: Path, merged: Path, work: Path, name: str,
+                        nets: list) -> list | None:
+    """The approved corridors whose nets have more tracks outside them in MERGED than in BASE_PCB (what the
+    stage added left its corridor): [] when none, None when this cannot be checked (no plan, no approved
+    corridor on these nets, or verify did not run). Uses routing_plan.py verify as it is."""
+    try:
+        import routing_plan
+        plan_file = routing_plan.plan_path(proj)
+        if not plan_file.is_file():
+            return None
+        approved = [c for c in routing_plan.load(proj).get("corridors", []) if c.get("status") == "approved"]
+        approved = [c for c in approved if set(c.get("nets", [])) & set(nets)]
+        if not approved:
+            return None
+        before = corridor_counts(kpy, plan_file, base_pcb, work / f"{name}_cor_base")
+        after = corridor_counts(kpy, plan_file, merged, work / f"{name}_cor")
+        if before is None or after is None:
+            return None
+        return sorted(c["id"] for c in approved if after.get(c["id"], 0) > before.get(c["id"], 0))
+    except Exception:
+        return None
+
+
+def progress(msg: str) -> None:
+    """One line on stderr (flushed) for the person or tool waiting on a long run."""
+    try:
+        print(f"[engine] {msg}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, planes: dict | None = None,
              frozen: set | None = None) -> dict:
+    """_evaluate, with a progress line for the finished stage."""
+    st = _evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, planes, frozen)
+    progress(f"{name}: {'accepted' if st.get('accepted') else 'rejected'}"
+             f"{' (' + st['why'][:100] + ')' if st.get('why') else ''}; "
+             f"{sum(st['open']['open'].values()) if st.get('open') else '?'} connection(s) open")
+    return st
+
+
+def _evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, planes: dict | None = None,
+              frozen: set | None = None) -> dict:
     """Merge a stage's copper (listed nets only) into the base and check it with KiCad's DRC. A net whose
     new copper causes a new DRC error is dropped (it stays open for the next stage or for Claude) and the
     rest is checked again, so one bad net no longer throws away a whole stage. Fills st."""
@@ -868,9 +1141,11 @@ def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pla
         # Checked on a project copy whose zones kicad-cli refills with the project's own rules. The next stage
         # still gets the merged board itself: routers given the kicad-cli refilled board routed far less (video,
         # 85 nets against 172). The board written to the project is refilled by kicad-cli at the end.
-        d = drc_full(make_copy(proj, work / f"chk_{name}{attempt}", merged), refill=True)
+        chk = work / f"chk_{name}{attempt}"
+        d = drc_full(make_copy(proj, chk, merged), refill=True)
+        shutil.rmtree(chk, ignore_errors=True)         # only the result of the check is needed
         if d is None:
-            raise Setup("KiCad's DRC could not be run (kicad-cli not found or failed)")
+            raise drc_error("KiCad's DRC could not be run")
         lines, _new = bw_edit.drc_diff(orig_drc, d)
         new = [d["errors"][k] for k in d["errors"] if k not in orig_drc["errors"]]
         if not new:
@@ -954,6 +1229,14 @@ def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pla
         st["error"] = "the checks did not settle within the attempts allowed"
     if not any(n in nets for n in keep):
         keep = []                               # only moved nets left: nothing gained, keep the board as it was
+    corridor_bad = None
+    if keep and not new:
+        # approved routing-plan corridors: a stage whose copper leaves its net's corridor is rejected (the routers
+        # are not given the corridors themselves; routing_plan.py verify judges the merged board)
+        corridor_bad = corridor_violations(proj, kpy, base_pcb, merged, work, name, keep) or None
+        if corridor_bad:
+            st["corridor_violations"] = corridor_bad
+            keep = []
     op = open_counts(kpy, merged) if keep else open_counts(kpy, base_pcb)
     st["board"] = merged
     st["drc"] = d
@@ -961,6 +1244,8 @@ def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pla
     st["drc_lines"] = lines
     st["dropped"] = dropped
     st["routed_nets"] = sorted(n for n in keep if n in base_open and n not in op["open"])
+    # every kept net that is complete now, also a pair partner that was complete before (not in routed_nets)
+    st["kept_nets"] = sorted(n for n in keep if n not in op["open"])
     st["still_open"] = sorted(n for n in nets if n in op["open"])
     st["accepted"] = not new and bool(keep)
     if new:
@@ -970,6 +1255,8 @@ def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pla
     elif dropped:
         st["why"] = f"kept {len(keep)} net(s); dropped {len(dropped)} that failed a check (see dropped): " + \
             ", ".join(list(dropped)[:6])
+    if corridor_bad:
+        st["why"] = "routes leave the approved corridor(s) " + ", ".join(corridor_bad) + " (routing plan)"
     if st.get("cut") and st["accepted"]:
         st["why"] = f"repaired {len(st['cut'])} net(s) by cutting {sum(st['cut'].values())} item(s) DRC named" + \
             ("; " + st["why"] if st.get("why") else "")
@@ -978,6 +1265,25 @@ def evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pla
 
 # ------------------------------------------------------------------ report
 KRT_MAX_OPEN = 1000                             # above this many open connections KiCadRoutingTools is skipped
+def board_version(pcb: Path) -> int | None:
+    """The (version N) a .kicad_pcb file declares (the KiCad file format that wrote it), None if unreadable."""
+    try:
+        with open(pcb, "rb") as f:
+            head = f.read(512).decode("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.search(r"\(version\s+(\d+)\)", head)
+    return int(m.group(1)) if m else None
+
+
+def version_note(before: int | None, after: int | None) -> str:
+    """A warning when the board was written in a newer KiCad file format than it came in, else ''."""
+    if before and after and after > before:
+        return (f"the board file format was raised from version {before} to {after} (the installed KiCad wrote it); "
+                "an older KiCad may not open it. The history step before the run has the old file.")
+    return ""
+
+
 def free_memory_gb() -> float:
     """Free physical memory in GB (0.0 when it cannot be read)."""
     try:
@@ -1001,7 +1307,60 @@ def free_memory_gb() -> float:
 
 
 FR_SEEDS = 3                                    # Freerouting seeds tried at most per round (best DRC-clean kept)
-FR_SEED_GB = 2.0                                # free memory needed per extra Freerouting run
+FR_HEAP_SHARE = 0.7                             # of the free memory, for all the Freerouting JVMs together
+FR_HEAP_MIN_MB, FR_HEAP_MAX_MB = 768, 4096      # one JVM's -Xmx floor and ceiling
+
+
+def fr_heap_mb(workers: int, free_gb: float | None = None) -> int:
+    """-Xmx (MB) for each of WORKERS Freerouting JVMs running side by side: FR_HEAP_SHARE of the free memory
+    divided between them (1 GB each when the free memory cannot be read), within the floor and ceiling.
+    BOARDWRIGHT_FR_HEAP_MB=<n> sets it, to measure."""
+    if os.environ.get("BOARDWRIGHT_FR_HEAP_MB", "").isdigit():
+        return max(256, int(os.environ["BOARDWRIGHT_FR_HEAP_MB"]))
+    free = free_memory_gb() if free_gb is None else free_gb
+    if free <= 0:
+        return 1024
+    return max(FR_HEAP_MIN_MB, min(FR_HEAP_MAX_MB, int(free * 1024 * FR_HEAP_SHARE / max(1, workers))))
+
+
+LOCK_BEAT_S = 300.0                             # the edit lock goes stale after 30 minutes (history.LOCK_STALE_S)
+
+
+def keep_lock_fresh(proj: Path, holder: dict | None, stop: threading.Event, every: float = LOCK_BEAT_S):
+    """Refresh the edit lock's time every EVERY seconds until STOP is set, so a run longer than the lock's stale
+    limit still holds it (otherwise hooks or another session could edit the board mid-run, and the final write was
+    thrown away by the board-changed check). HOLDER: the lock record the run works under (history.lock_read right
+    after taking it, or the MCP server's or hook's record); only a lock still held by that same holder is touched,
+    never one another editor took. Returns the thread, None when there is no lock."""
+    if not holder or not holder.get("who"):
+        return None
+
+    def beat():
+        import history
+        while not stop.wait(every):
+            try:
+                cur = history.lock_read(proj)
+                if cur and cur.get("who") == holder["who"]:
+                    history.lock_take(proj, holder["who"], session=holder.get("session") or "",
+                                      pid=int(holder.get("pid") or 0))   # keep the pid: a dead holder stays visible
+            except Exception:
+                pass                                 # a failed touch is tried again at the next beat
+    th = threading.Thread(target=beat, name="bw-lock-heartbeat", daemon=True)
+    th.start()
+    return th
+
+
+def run_exit_code(new_err, chosen: list, open_before: int, stages: list) -> int:
+    """1 for new DRC errors, and 1 when routing was needed (nets chosen, connections open) and no stage was
+    accepted; 0 otherwise (nothing to route, or the board improved; leftovers are the normal hand-over)."""
+    if new_err:
+        return 1
+    if chosen and open_before > 0 and not any(s.get("accepted") for s in stages):
+        return 1
+    return 0
+
+
+FR_SEED_GB = 2.0                               # free memory needed per extra Freerouting run
 FR_ROUNDS_BIG = 4                               # Freerouting rounds at most on a big board, while each helps
 # Freerouting round length on a big board, times --minutes: longer rounds beat more rounds (video, same load:
 # 4 x 30 min left 149 open, 4 x 15 min 239, 8 x 15 min 222; round 11)
@@ -1027,11 +1386,23 @@ def write_reports(proj: Path, data: dict) -> None:
     md += md_table(["stage", "seconds", "routed nets", "accepted", "note"],
                    [[s["engine"], s["seconds"], ", ".join(s.get("routed_nets", [])) or "-",
                      "yes" if s.get("accepted") else "no", s.get("why", "")] for s in data["stages"]]) or [""]
+    if data.get("pairs"):
+        mm = lambda v: "-" if v is None else f"{v:.2f}"
+        md += ["", f"## Differential pairs: {sum(1 for r in data['pairs'] if r.get('kept'))} of "
+               f"{len(data['pairs'])} kept", ""]
+        md += md_table(["pair", "stage", "outcome", "kept", "coupled mm", "length mm", "skew mm", "skew limit mm",
+                        "note"],
+                       [[" / ".join(r["nets"]), r["stage"], r["outcome"], "yes" if r.get("kept") else "no",
+                         mm(r.get("coupled_mm")), mm(r.get("length_mm")), mm(r.get("skew_mm")), mm(r.get("limit_mm")),
+                         ("SKEW OVER LIMIT. " if r.get("over_limit") else "") + r.get("why", "")]
+                        for r in data["pairs"]])
     md += ["", "## Nets left out", ""]
     md += [f"- `{n}`: {w}" for n, w in data["left_out"].items()] or ["- none"]
     md += ["", f"## Leftovers: {len(data['leftovers'])} connection(s)", ""]
     md += [f"- {r}" for r in data["leftovers"]] or ["- none"]
     md += ["", "## Check", ""] + [f"- {l}" for l in data.get("drc_lines", [])]
+    if data.get("notes"):
+        md += ["", "## Notes", ""] + [f"- {n}" for n in data["notes"]]
     md += ["", f"Total time {data['seconds']} s. Dry run: {'yes' if data['dry_run'] else 'no'}."]
     write_report(proj, "engine", data, md)
 
@@ -1048,7 +1419,7 @@ def cmd_status(proj: Path) -> int:
     krt_v = Path(t["krt"]) / "VERSION"
     print(f"engine folder: {engine_dir()}")
     print(f"java: {jv}")
-    print(f"freerouting: {Path(t['freerouting_jar']).name}")
+    print(f"freerouting: {Path(freerouting_head(t)[-1]).name}")
     print(f"KiCadRoutingTools: {krt_v.read_text('utf-8').strip() if krt_v.is_file() else 'unverified version'}")
     rc, out, _x, _s = sh([t["krt_python"], "--version"], timeout=30)
     print(f"krt python: {out.strip()}")
@@ -1110,9 +1481,10 @@ def cmd_run(proj: Path, args: list) -> int:
     if bad:
         raise Setup(f"unknown engine {bad[0]} (krt, freerouting)")
 
-    # the editor that runs the engine (the MCP server, or a session through the hooks) passes its lock name,
-    # so the engine works under that lock instead of finding it "taken by someone else"
-    who = os.environ.get("BOARDWRIGHT_LOCK_WHO") or "engine"
+    # the edit lock through history.edit_lock: under the MCP server (BOARDWRIGHT_LOCK_WHO) or a session whose hook
+    # holds it, the engine works under that lock and never releases it; run directly, it takes and frees its own
+    import contextlib
+    lock = contextlib.ExitStack()
     tools = find_tools()                                              # 1
     kpy = kicad_python()
     files = project_files(proj)
@@ -1123,7 +1495,7 @@ def cmd_run(proj: Path, args: list) -> int:
     import bw_edit
     import history
     work = Path(tempfile.mkdtemp(prefix="bwengine"))
-    holder = False
+    beat_stop, beat, notes = threading.Event(), None, []
     try:
         import hashlib
         start_hash = hashlib.sha256(pcb.read_bytes()).hexdigest()     # the board as the run found it
@@ -1134,16 +1506,22 @@ def cmd_run(proj: Path, args: list) -> int:
         # Freerouting routed half as much on video).
         orig = drc_full(make_copy(proj, work / "base_check"), refill=True)
         if orig is None:
-            raise Setup("KiCad's DRC could not be run (kicad-cli not found or failed)")
+            raise drc_error("KiCad's DRC could not be run")
         op0 = open_counts(kpy, base_pcb)
         chosen, left, fast = choose(proj, files, op0["open"], patterns, allow_fast)   # 3
         zone_nets = set(op0.get("zone_nets", []))
         if not dry:                                                   # 4
-            other = history.lock_take(proj, who, "engine run")
-            if other:
-                raise Setup("someone else is editing this project: " + history.describe(other))
-            holder = True
-            history.Store(proj).snap("before engine run")
+            try:
+                lock.enter_context(history.edit_lock(proj, "engine run"))
+            except history.LockBusy as exc:
+                raise Setup(f"someone else is editing this project: {exc}")
+            beat = keep_lock_fresh(proj, history.lock_read(proj), beat_stop)
+            try:
+                history.Store(proj).snap("before engine run")
+            except Exception as exc:                                  # git missing: the run goes on, unsaved
+                print(f"Note: no history step before the run ({exc}).")
+        progress(f"{len(chosen)} net(s) to route; --minutes {minutes:g} is the limit of each stage, so the run takes "
+                 "several times that (pair runs, KiCadRoutingTools, Freerouting rounds, a DRC check after each)")
         board_limits = board_rules(kpy, base_pcb)
         layout = board_planes(kpy, base_pcb)          # the designer's planes: no router may cut them up
         planes = layout["planes"]
@@ -1224,10 +1602,20 @@ def cmd_run(proj: Path, args: list) -> int:
                             n = max(1, int(os.environ["BOARDWRIGHT_FR_SEEDS"]))
                         from concurrent.futures import ThreadPoolExecutor as _TP
 
-                        def one(seed, base=v["pcb"], opn=dict(v["open"]), todo=todo, tag=tag):
+                        # The nets already complete (routed by KiCadRoutingTools in this variant) are locked in
+                        # Freerouting's copy: it exports them as fixed wiring, so it routes around them instead
+                        # of ripping them up (they came back as moved nets, and a dropped one restored copper
+                        # that clashed with the new tracks). BOARDWRIGHT_FR_LOCK=0 turns it off, to measure it.
+                        done = ([] if os.environ.get("BOARDWRIGHT_FR_LOCK") == "0"
+                                else [n for n in chosen if n not in v["open"]])
+
+                        # one memory budget: every Freerouting JVM of every variant gets its share as -Xmx
+                        heap = fr_heap_mb(n * max(1, len(sequences)))
+
+                        def one(seed, base=v["pcb"], opn=dict(v["open"]), todo=todo, tag=tag, done=done, heap=heap):
                             stg = f"{tag}-s{seed}" if seed > 1 else tag
                             st = freerouting_stage(tools, kpy, base, vwork / stg, fr_min, board_limits, seed,
-                                                   planes)
+                                                   planes, done, heap)
                             return evaluate(proj, kpy, vwork, stg, st, opn, orig, todo, base, planes, frozen)
                         with _TP(max_workers=n) as px:
                             tries = list(px.map(one, range(1, n + 1)))
@@ -1268,6 +1656,10 @@ def cmd_run(proj: Path, args: list) -> int:
         start = {"pcb": base_pcb, "open": dict(op0["open"]), "drc": orig, "board": None}
         pre: list = []
         pair_nets = pair_members(fast, board_nets(files["pcb"]))
+        pair_nets, pair_left = drop_blocked_pairs(pair_nets, left)
+        if pair_left:                                # a pair with a left-out member stays out as a whole
+            left.update({n: w for n, w in pair_left.items() if n in op0["open"]})
+            chosen = [n for n in chosen if n not in pair_left]
         frozen = set(left) | set(pair_nets)          # no stage after this may move their copper
         SIZES["file"] = net_sizes(tools, base_pcb, chosen, pair_nets, work / "sizes.json")
         frozen |= {n for n in board_nets(files["pcb"]) if n and n not in op0["open"]}   # finished before the run
@@ -1291,15 +1683,23 @@ def cmd_run(proj: Path, args: list) -> int:
             if "krt" in engines:
                 # one run per size group, each from the board the last one left; a group that runs out of time
                 # loses only itself (the pair router does not read the stop file)
-                runs = [(lays, w, g, part) for lays, w, g, nets in pair_groups(SIZES["file"], pair_nets, layout)
-                        for part in pair_chunks(nets)]
-                for gi, (lays, w, g, nets) in enumerate(runs):
+                limits = pair_limits(proj)
+                runs = [(lays, w, g, lim, part) for lays, w, g, nets in pair_groups(SIZES["file"], pair_nets, layout)
+                        for lim, sub in by_limit(nets, limits) for part in pair_chunks(sub)]
+                for gi, (lays, w, g, lim, nets) in enumerate(runs):
                     tag = "krt-pairs" + (f"-{gi + 1}" if gi else "")
-                    st = pairs_stage(tools, kpy, start["pcb"], work / tag, nets, minutes, proj, layout, lays, w, g)
+                    st = pairs_stage(tools, kpy, start["pcb"], work / tag, nets, minutes, proj, layout, lays, w, g,
+                                     lim)
                     if w and g:
                         st["engine"] = f"{tag} ({w:g}/{g:g} mm)"
                     evaluate(proj, kpy, work / tag, tag, st, start["open"], orig, st["coupled"], start["pcb"],
                              planes, frozen)
+                    for rec in st["pairs"]:
+                        bad = [st.get("dropped", {}).get(n) for n in rec["nets"] if n in st.get("dropped", {})]
+                        rec["kept"] = bool(st.get("accepted")) and all(n in st.get("kept_nets", [])
+                                                                        for n in rec["nets"])
+                        if bad:
+                            rec["why"] = "dropped by the checks: " + str(bad[0])
                     pre.append(st)
                     if st.get("accepted") and st.get("board"):
                         start = {"pcb": st["board"], "open": dict(st["open"]["open"]), "drc": st["drc"],
@@ -1358,7 +1758,9 @@ def cmd_run(proj: Path, args: list) -> int:
                 "drc_lines": drc_lines, "seconds": round(time.time() - t_start, 1),
                 "stages": [{k: v for k, v in s.items() if k in
                             ("engine", "seconds", "routed_nets", "still_open", "accepted", "why", "error",
-                             "failed", "drc_lines", "dropped", "seeds_tried", "moved", "trimmed")} for s in stages]}
+                             "failed", "drc_lines", "dropped", "seeds_tried", "moved", "trimmed", "runner",
+                             "corridor_violations")} for s in stages],
+                "pairs": [dict(r, stage=s["engine"]) for s in stages for r in s.get("pairs", [])]}
         if result_board is not None and not dry:                      # 7
             if lck.exists():
                 raise Setup(f"KiCad opened the board while the engine ran ({lck.name}); nothing was written")
@@ -1367,7 +1769,7 @@ def cmd_run(proj: Path, args: list) -> int:
             final = make_copy(proj, work / "final", result_board)
             fd = drc_full(final, refill=True)
             if fd is None:
-                raise Setup("KiCad's DRC could not check the final board; nothing was written")
+                raise drc_error("KiCad's DRC could not check the final board; nothing was written")
             flines, fbad = bw_edit.drc_diff(orig, fd)
             if fbad:
                 raise Setup("the final board did not pass KiCad's DRC after its zones were refilled; nothing was "
@@ -1379,10 +1781,17 @@ def cmd_run(proj: Path, args: list) -> int:
             if hashlib.sha256(pcb.read_bytes()).hexdigest() != start_hash:
                 raise Setup("the board file changed while the engine ran (saved in KiCad or by another tool); "
                             "nothing was written, so those changes are kept. Run the engine again.")
+            vnote = version_note(board_version(pcb), board_version(final))
+            if vnote:
+                notes.append(vnote)
             tmp = pcb.with_name(pcb.name + ".bwtmp")
             shutil.copyfile(final, tmp)
             os.replace(tmp, pcb)
-            history.Store(proj).snap(f"engine: routed {routed_total} nets (krt {nk}, freerouting {nf})")
+            try:
+                history.Store(proj).snap(f"engine: routed {routed_total} nets (krt {nk}, freerouting {nf})")
+            except Exception as exc:                                  # the board is written; only the step is lost
+                print(f"Note: the board is saved, but no history step was saved ({exc}).")
+        data["notes"] = notes
         if not dry:                                                   # 8
             write_reports(proj, data)
         # summary
@@ -1399,8 +1808,10 @@ def cmd_run(proj: Path, args: list) -> int:
         for s in stages:
             out.append(f"{s['engine']}: {'ACCEPTED' if s.get('accepted') else 'REJECTED'} in {s['seconds']} s; "
                        f"routed {len(s.get('routed_nets', []))} net(s)"
+                       + (f"; ran with {s['runner']}" if s.get("runner") else "")
                        + (f"; {s['why'][:150]}" if s.get("why") else ""))
         out += [l[:200] for l in drc_lines[:4]]
+        out += ["NOTE: " + n for n in notes]
         if result_board is None and chosen:
             out.append("no stage was accepted: the project board is unchanged")
         out.append(f"time {round(time.time() - t_start, 1)} s")
@@ -1413,10 +1824,13 @@ def cmd_run(proj: Path, args: list) -> int:
             out.append("Handle them with bw_edit.py ({\"route\": [net]} or {\"add\": ...}); protected nets "
                        "(hazardous, fast) by hand, then check.")
         print("\n".join(out))
-        return 1 if after_total or new_err else 0
+        # leftovers are handed over, not an error; but a run that needed routing and got none accepted is one
+        return run_exit_code(new_err, chosen, before_total, stages)
     finally:
-        if holder:
-            history.lock_release(proj, who)
+        beat_stop.set()
+        if beat is not None:
+            beat.join(15)                             # a beat in flight must not take the lock again after close()
+        lock.close()
         shutil.rmtree(work, ignore_errors=True)
 
 

@@ -142,7 +142,12 @@ if [ "$CHECK" = 1 ]; then
   if [ -f "${BOARDWRIGHT_ENGINE_DIR:-$HOME/.local/share/boardwright/engine}/engine.json" ]; then ok "routing engine tools installed"; else warn "routing engine not installed"; fi
 elif [ -n "$ENG" ] && [ -f "$ENG" ]; then
   if ask "Install the routing engine tools into ~/.local/share/boardwright/engine?"; then
-    bash "$ENG" || warn "routing engine setup did not finish; run it again with: bash $ENG"
+    erc=0; bash "$ENG" || erc=$?
+    case "$erc" in
+      0) ok "routing engine tools installed" ;;
+      3) warn "routing engine: no prebuilt tools for this computer (see above); the rest of Boardwright works without it" ;;
+      *) warn "routing engine setup did not finish; run it again with: bash $ENG" ;;
+    esac
   else warn "routing engine not installed; later run: bash $ENG"; fi
 else warn "routing engine setup skipped (needs the plugin)"; fi
 
@@ -187,4 +192,5 @@ fi
 echo
 if [ ${#TODO[@]} -eq 0 ]; then echo "Done. Everything is in place."
 else echo "Done, with these left for you:"; for t in "${TODO[@]}"; do echo "  - $t"; done; fi
+echo "Restart Claude Code (and VS Code or Claude Desktop, if open) once: apps started before this install do not see uv and kicad-buddy on PATH yet."
 echo "Next: make an empty folder for a board, open it in Claude Code, and run /boardwright:pcb-new"

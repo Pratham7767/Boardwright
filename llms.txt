@@ -1,0 +1,46 @@
+# Boardwright
+
+> Boardwright helps you design a circuit board in KiCad by chatting with an AI. You describe the board you want. The AI chooses the parts, draws the circuit, lays out the board and makes the files a factory needs to build it. At every stage Boardwright checks the work, and if a check fails the work stops until the problem is fixed.
+
+## Docs
+
+- [README](README.md): What Boardwright is, what it does, and how to start
+- [Features](docs/FEATURES.md): Everything that is built, with the file behind each feature
+- [Install guide](docs/INSTALL.md): Setting up a computer, Claude or ChatGPT, plan limits
+- [Plugin README](plugin/README.md): How the pipeline plugin works
+
+## Skills
+
+- [boardwright](plugin/skills/boardwright/SKILL.md): Design a printed circuit board in KiCad from an idea to fab files, in eight gated stages (spec, parts, power budget, schematic, layout, EMC, BOM, release). Use when the user wants to design, continue, review or release a PCB in KiCad, says "run the pipeline", or opens a folder that has PROJECT.md or boardwright.json.
+- [pcb-auto](plugin/skills/pcb-auto/SKILL.md): One prompt to a board - runs the whole pipeline in express mode, driven by the stage graph, stopping only where a person must decide
+- [pcb-diagnostics](plugin/skills/pcb-diagnostics/SKILL.md): Optional diagnostics and the token budget. The user turns recording on or off, chooses whether reports are sent to the maintainer, sees what was recorded and what the budget has used, writes a report, exports it, or deletes it. Nothing is sent unless the user typed "send
+- [pcb-doctor](plugin/skills/pcb-doctor/SKILL.md): Check that KiCad, the live link and the helper tools are set up for the PCB pipeline
+- [pcb-gates](plugin/skills/pcb-gates/SKILL.md): Run the ERC/DRC gates and the safety, EMC and high-speed checks that are configured, without exporting, and show the results
+- [pcb-new](plugin/skills/pcb-new/SKILL.md): Start a new PCB project in this folder - setup check, short interview, then stage 1
+- [pcb-plan](plugin/skills/pcb-plan/SKILL.md): Routing plan mode for complex boards. The designer turns it on or off, and approves or rejects the corridors Claude proposes, before anything is routed
+- [pcb-retro](plugin/skills/pcb-retro/SKILL.md): After a board - look back at what cost time or went wrong in this project and propose concrete improvements to the pipeline
+- [pcb-review](plugin/skills/pcb-review/SKILL.md): Review-only pass on an existing KiCad board - runs the gates and writes a findings report, changes nothing in the design
+- [pcb-run](plugin/skills/pcb-run/SKILL.md): Continue the PCB pipeline from the stage this project is at
+- [pcb-undo](plugin/skills/pcb-undo/SKILL.md): Show the design history of the board in this folder, compare two steps, or take the design files back to an earlier step
+
+## MCP tools
+
+- [status](plugin/scripts/bw_mcp.py): Where the project is and what to do next (stages, gates, ready steps).
+- [check](plugin/scripts/bw_mcp.py): Run checks, one line each, failures only; kind picks them.
+- [find](plugin/scripts/bw_mcp.py): Search the board without changing it: footprints, pads, tracks, vias, zones, nets.
+- [edit](plugin/scripts/bw_mcp.py): Edit the board with a list of ops (move, set, add, delete, netclass, rule, refill); dry_run saves nothing.
+- [place](plugin/scripts/bw_mcp.py): Place one footprint near a pin or point, trying the allowed rotations.
+- [route](plugin/scripts/bw_mcp.py): Route the named ordinary nets; mains, hazardous and fast nets are refused.
+- [history](plugin/scripts/bw_mcp.py): List saved design steps or diff two of them (undo is the user's: /boardwright:pcb-undo).
+- [plan](plugin/scripts/bw_mcp.py): Routing plan: show, propose a plan, draw it on the board or verify tracks (approval is the user's).
+- [fab](plugin/scripts/bw_mcp.py): Factory rules: list the factories, check the board against one, or write its limits to the rules file.
+- [lifecycle](plugin/scripts/bw_mcp.py): Lifecycle, stock, price: LCSC for the BOM (mpn=C-number: one part), or source=digikey for mpn or the BOM; datasheet=true saves the PDF.
+- [diagnostics](plugin/scripts/bw_mcp.py): Local diagnostics: status, build the report, or export the zip (consent is the user's).
+- [engine](plugin/scripts/bw_mcp.py): The deterministic place-and-route engine: status, leftovers (last run) or run.
+- [setup](plugin/scripts/bw_mcp.py): New project folder (project = the folder, name optional), update its scripts, or doctor (setup check).
+- [digest](plugin/scripts/bw_mcp.py): Short text summary of the board: summary, parts, nets, unrouted, near [REF, mm], net [NAME], area [x1,y1,x2,y2].
+- [export](plugin/scripts/bw_mcp.py): Write files: release (fab/, only if all gates pass), sim, precompliance, parts register, datasheet index.
+- [guide](plugin/scripts/bw_mcp.py): Boardwright's instructions: 'boardwright' (pipeline), a step (pcb-run, pcb-gates...) or a reference; 'list' lists them.
+- [read](plugin/scripts/bw_mcp.py): Read a project text file (PROJECT.md, reports/*.md, boardwright.json...).
+
+Full text of everything above in one file: [llms-full.txt](llms-full.txt)

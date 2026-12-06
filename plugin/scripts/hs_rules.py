@@ -15,7 +15,9 @@ Every limit should carry its source (the part's layout guide and page); without 
 "assumption".
 
 --write adds, per pair, KiCad rules for skew (and length, and the coupled gap / uncoupled length when the
-names follow KiCad's pair convention: _P/_N, +/-, P/N) at the END of the .kicad_dru between marker lines.
+names follow KiCad's pair convention: the last character other than digits and '_' is P/N or +/-, so _P/_N,
+_P0/_N0 and +/- pair, but _DP/_DM does not) at the END of the .kicad_dru between marker lines. A net name with a
+quote or backslash gets no rule (KiCad's rule language cannot match it) and --write exits 2.
 KiCad's own skew rule is known to group nets oddly on some versions, so this script also measures each
 pair itself:
   - routed length of each member (tracks, arcs and via barrels) and the skew in mm and ps (at er_eff);
@@ -48,21 +50,50 @@ END = "# <<< boardwright generated high-speed rules <<<"
 C_MM_PER_PS = 0.299792458
 
 
+def kicad_partner(name: str):
+    """(sign, partner) as KiCad's DRC pairs nets by name (DRC_ENGINE::MatchDpSuffix): skip trailing digits and
+    '_', then the last other character must be P/N or +/-; the partner swaps that one character. sign is +1 for
+    the P/+ member, -1 for N/-, 0 when KiCad sees no pair. So /TX_P0 pairs with /TX_N0, but /USB_DP with /USB_DN,
+    never /USB_DM (the engine's own pair router does take DP/DM)."""
+    swap = {"P": ("N", 1), "N": ("P", -1), "+": ("-", 1), "-": ("+", -1)}
+    i = len(name) - 1
+    while i >= 0 and (name[i].isdigit() and name[i].isascii() or name[i] == "_"):
+        i -= 1
+    if i < 0 or name[i] not in swap:
+        return 0, None
+    other, sign = swap[name[i]]
+    return sign, name[:i] + other + name[i + 1:]
+
+
 def kicad_pair_names(p: str, n: str) -> bool:
-    for a, b in (("_P", "_N"), ("+", "-"), ("P", "N")):
-        if p.endswith(a) and n.endswith(b) and p[:-len(a)] == n[:-len(b)]:
-            return True
-    return False
+    """True when KiCad's DRC itself sees p (the P/+ member) and n as one differential pair."""
+    sign, partner = kicad_partner(p)
+    return sign == 1 and partner == n
 
 
-def rule_block(hs: dict) -> str:
+# KiCad's rule language has no escape inside '...': a quote in a net name cannot be matched by NetName == '...'
+UNSAFE_NAME = re.compile(r"['\"\\]")
+
+
+def rule_block(hs: dict, skipped: list | None = None) -> str:
     lines = [BEGIN]
     for pr in hs.get("pairs") or []:
+        bad = [x for x in (pr["p"], pr["n"]) if UNSAFE_NAME.search(x)]
+        if bad:
+            lines.append(f"# pair '{pr['name']}': NOT WRITTEN: net name {', '.join(bad)} has a quote or backslash, "
+                         "which a KiCad rule condition cannot match; rename the net")
+            if skipped is not None:
+                skipped.append(pr["name"])
+            continue
         cond = f"A.NetName == '{pr['p']}' || A.NetName == '{pr['n']}'"
         tag = re.sub(r"[^A-Za-z0-9]+", "_", pr["name"]).strip("_").lower()
         lines.append(f"# pair '{pr['name']}': limits from {pr.get('source', 'assumption (no source given)')}")
         if pr.get("max_skew_mm") is not None:
-            lines += [f'(rule "bw_hs_{tag}_skew"', f"\t(constraint skew (max {pr['max_skew_mm']}mm))", f'\t(condition "{cond}"))']
+            # within_diff_pairs: P against N (KiCad's DRC, and the pair router's matching reads the same rule).
+            # Without it the rule is a group skew over the two nets, which for two nets is the same |P - N|.
+            within = " (within_diff_pairs)" if kicad_pair_names(pr["p"], pr["n"]) else ""
+            lines += [f'(rule "bw_hs_{tag}_skew"', f"\t(constraint skew (max {pr['max_skew_mm']}mm){within})",
+                      f'\t(condition "{cond}"))']
         if pr.get("max_length_mm") is not None:
             lines += [f'(rule "bw_hs_{tag}_length"', f"\t(constraint length (max {pr['max_length_mm']}mm))", f'\t(condition "{cond}"))']
         if kicad_pair_names(pr["p"], pr["n"]):
@@ -73,17 +104,24 @@ def rule_block(hs: dict) -> str:
                 lines += [f'(rule "bw_hs_{tag}_uncoupled"', f"\t(constraint diff_pair_uncoupled (max {pr['max_uncoupled_mm']}mm))",
                           f'\t(condition "A.inDiffPair(\'*\') && ({cond})"))']
         else:
-            lines.append(f"# (no diff_pair_gap/uncoupled rule: KiCad does not see {pr['p']}/{pr['n']} as a pair by name)")
+            sign, partner = kicad_partner(pr["p"])
+            hint = f" (it would pair {pr['p']} with {partner})" if sign == 1 else ""
+            lines.append(f"# (no diff_pair_gap/uncoupled rule: KiCad does not see {pr['p']}/{pr['n']} as a pair by "
+                         f"name{hint}; the skew rule above is a group skew over both nets, and the gap and uncoupled "
+                         "length are checked by nobody: hs_rules.py measures length, skew and vias only)")
     lines.append(END)
     return "\n".join(lines) + "\n"
 
 
-def write_rules(dru: Path, hs: dict) -> None:
+def write_rules(dru: Path, hs: dict) -> list:
+    """Write the block; returns the names of pairs whose rules could not be written."""
     text = dru.read_text("utf-8") if dru.is_file() else "(version 1)\n"
     if dru.is_file():
         shutil.copy2(dru, dru.with_suffix(".kicad_dru.bak"))
     text = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", "", text, flags=re.S).rstrip() + "\n\n"
-    dru.write_text(text + rule_block(hs), "utf-8")
+    skipped = []
+    dru.write_text(text + rule_block(hs, skipped), "utf-8")
+    return skipped
 
 
 def measure(pcb: Path, hs: dict) -> tuple:
@@ -178,8 +216,13 @@ def main(argv: list) -> int:
         print(f"hs_rules: setup problem: {exc}")
         return 2
     if "--write" in argv:
-        write_rules(f["dru"], hs)
-        print(f"wrote high-speed rules for {len(hs['pairs'])} pair(s) to {f['dru'].name} (backup: {f['dru'].name}.bak)")
+        skipped = write_rules(f["dru"], hs)
+        print(f"wrote high-speed rules for {len(hs['pairs']) - len(skipped)} pair(s) to {f['dru'].name} "
+              f"(backup: {f['dru'].name}.bak)")
+        if skipped:
+            print(f"hs_rules: setup problem: no rules for {', '.join(skipped)}: a net name has a quote or backslash, "
+                  "which a KiCad rule condition cannot match. Rename the net.")
+            return 2
         return 0
     try:
         import pcbnew  # noqa: F401

@@ -1,0 +1,36 @@
+{
+ "code": 200,
+ "msg": null,
+ "result": {
+  "productCode": "C25744",
+  "productModel": "0402WGF1002TCE",
+  "brandNameEn": "UNI-ROYAL",
+  "productNameEn": "RES 10k\u03a9 \u00b11% 62.5mW 0402",
+  "productDescEn": "10k\u03a9 \u00b11% 62.5mW 0402 Thick Film Resistor",
+  "stockNumber": 4471100,
+  "minBuyNumber": 100,
+  "smtLabel": "BASE",
+  "productCycle": "normal",
+  "isNotOverstock": false,
+  "pdfUrl": "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25744",
+  "productPriceList": [
+   {
+    "ladder": 100,
+    "usdPrice": 0.001
+   },
+   {
+    "ladder": 1000,
+    "usdPrice": 0.0007
+   },
+   {
+    "ladder": 3000,
+    "usdPrice": 0.0006
+   },
+   {
+    "ladder": 10000,
+    "usdPrice": 0.0005
+   }
+  ]
+ },
+ "_recorded": "2026-12-03, trimmed to the fields lcsc.py reads"
+}

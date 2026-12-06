@@ -35,7 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bw_project import (SetupError, board_nets, fmt_si, load_config, md_table, nets_by_class,  # noqa: E402
-                        parse_value, project_files, write_report)
+                        parse_value, project_files, remove_reports, write_report)
 from spacing import TABLES  # noqa: E402
 
 ROLE_FIELD = "safety_class"
@@ -164,6 +164,28 @@ def analyse(project: Path) -> tuple:
     return run_checks(comps, nets, s, by_class)
 
 
+INSULATION_RANK = {"functional": 0, "basic": 1, "supplementary": 1, "double": 2, "reinforced": 2}
+
+
+def accepted_items(s: dict) -> tuple:
+    """({item: entry}, [bad entries]) from safety.accepted: a list of {"item": ..., "reason": ...}. An entry
+    without a written reason is not an acceptance."""
+    out, bad = {}, []
+    raw = s.get("accepted")
+    for e in raw if isinstance(raw, list) else ([] if raw is None else [raw]):
+        if isinstance(e, dict) and isinstance(e.get("item"), str) and str(e.get("reason") or "").strip():
+            out[e["item"].strip()] = e
+        else:
+            bad.append(e)
+    return out, bad
+
+
+def accept_hint(item: str, extra: str = "") -> str:
+    return (f"To accept it, you (not the tool) write in boardwright.json under safety.accepted: "
+            f'{{"item": "{item}"{extra}, "reason": "<why this is acceptable>"}}. '
+            "Accepting a safety finding is your decision; the check does not make it.")
+
+
 def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
     """The checks themselves, on a parsed netlist (separate from file loading so tests can feed it)."""
     mains = s["mains"]
@@ -183,6 +205,10 @@ def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
 
     mains_nets = domain_nets([d["name"] for d in domains if d.get("kind") == "mains"]) | {line, neutral}
     problems, notes, rows = [], [], []
+    accepted, bad_acc = accepted_items(s)
+    if bad_acc:
+        notes.append(f"safety.accepted: {len(bad_acc)} entr{'y' if len(bad_acc) == 1 else 'ies'} ignored (each needs "
+                     f"an 'item' and a written 'reason'): {bad_acc}")
 
     # 1. fuse first
     on_line = [r for r, p in parts.items() if line in p["pins"].values()]
@@ -210,7 +236,7 @@ def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
 
     # 3. Y capacitors across barriers
     ycaps_all, need = [], tables["y_for_insulation"]
-    bridging_other = set()
+    bridging_other = {}
     for b in s.get("barriers") or []:
         hot = domain_nets(b.get("between") or [])
         rest = any(d.get("rest") and d.get("name") in (b.get("and") or []) for d in domains)
@@ -228,12 +254,27 @@ def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
                                     f"'{b.get('name')}'; it needs {' or '.join(allowed)}")
                 ycaps_all.append((r, b))
             else:
-                bridging_other.add(r)
+                bridging_other.setdefault(r, []).append(b)
     rows.append(["3 Y class across barriers", "FAIL" if any(p.startswith("3.") for p in problems) else "ok",
                  ", ".join(sorted({r for r, _ in ycaps_all})) or "none"])
-    if bridging_other:
-        notes.append("parts bridging a barrier that need an insulation rating and certificate checked by hand "
-                     f"(transformer, optocoupler ...): {', '.join(sorted(bridging_other))}")
+    for r in sorted(bridging_other):
+        # a transformer, optocoupler, resistor ... across a barrier needs a stated insulation rating (symbol field
+        # 'insulation': basic, supplementary, double or reinforced) at least as good as the barrier's
+        have = str(parts[r]["comp"]["fields"].get("insulation", "")).strip().lower()
+        need_b = max(bridging_other[r], key=lambda b: INSULATION_RANK.get(b.get("insulation", "basic"), 2))
+        need_i = need_b.get("insulation", "basic")
+        item = f"barrier_part:{r}"
+        if have in INSULATION_RANK and INSULATION_RANK[have] >= INSULATION_RANK.get(need_i, 2):
+            notes.append(f"3. {r} bridges barrier '{need_b.get('name')}' with a stated '{have}' rating: "
+                         "confirm the certificate by hand")
+        elif item in accepted:
+            notes.append(f"3. {r} bridges barrier '{need_b.get('name')}' with no adequate rating stated: ACCEPTED by "
+                         f"the user ({accepted[item]['reason']})")
+        else:
+            why = "has no 'insulation' field" if not have else f"states '{have}', below the {need_i} the barrier needs"
+            problems.append(f"3. {r} bridges the {need_i} barrier '{need_b.get('name')}' and {why}. Add an "
+                            f"'insulation' field ({need_i} or better) with the part's certificate, or: "
+                            + accept_hint(item))
 
     # 4. varistors after the fuse
     movs = [r for r, p in parts.items() if p["role"] == "MOV"]
@@ -245,9 +286,16 @@ def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
     # 5. X capacitor discharge
     xd = tables["xcap_discharge"]
     total_x = sum(parse_value(parts[r]["comp"]["value"], "F") or 0 for r in xcaps)
+    # a value that cannot be read must not count as 0 F: that would skip the discharge requirement
+    unread_x = sorted(r for r in xcaps if parse_value(parts[r]["comp"]["value"], "F") is None)
     vpk = (mains.get("max_vrms") or mains.get("vrms") or 0) * math.sqrt(2)
     ics = [r for r, p in parts.items() if p["role"] == "xcap_discharge"]
-    if total_x * 1e6 + 1e-12 < xd["applies_from_uF"]:
+    if unread_x:
+        problems.append(f"5. cannot read the capacitance of X capacitor(s) {', '.join(unread_x)} "
+                        f"({'; '.join(repr(parts[r]['comp']['value']) for r in unread_x)}): write the value "
+                        "first, e.g. '220nF X2', so the discharge can be checked")
+        rows.append(["5 X discharge", "FAIL", f"value unreadable: {', '.join(unread_x)}"])
+    elif total_x * 1e6 + 1e-12 < xd["applies_from_uF"]:
         rows.append(["5 X discharge", "n/a", f"total X {fmt_si(total_x, 'F') if total_x else '0'} < {xd['applies_from_uF']} uF"])
     elif ics:
         rows.append(["5 X discharge", "check by hand", f"discharge part(s) {', '.join(ics)}: confirm its datasheet timing"])
@@ -286,12 +334,34 @@ def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
     # 6. touch current estimate
     tc = tables["touch_current"]
     cy = sum(parse_value(parts[r]["comp"]["value"], "F") or 0 for r, _ in ycaps_all)
+    unread_y = sorted({r for r, _ in ycaps_all if parse_value(parts[r]["comp"]["value"], "F") is None})
     hz = mains.get("hz", 50)
     i_ma = 2 * math.pi * hz * cy * (mains.get("max_vrms") or mains.get("vrms") or 0) * 1000
-    rows.append(["6 touch current (estimate)", "ok" if i_ma <= tc["limit_ma"] else "over",
-                 f"{fmt_si(cy, 'F')} Y at {hz} Hz -> {i_ma:.3f} mA (limit {tc['limit_ma']} mA, unverified)"])
-    if i_ma > tc["limit_ma"]:
-        notes.append(f"6. estimated touch current {i_ma:.3f} mA is above {tc['limit_ma']} mA (limit unverified; measure it)")
+    if unread_y:
+        # an unreadable Y capacitor would be left out of the leakage sum and hide touch current
+        problems.append(f"6. cannot read the capacitance of Y capacitor(s) {', '.join(unread_y)} "
+                        f"({'; '.join(repr(parts[r]['comp']['value']) for r in unread_y)}): write the value "
+                        "first, e.g. '2.2nF Y2', so the touch current can be estimated")
+        rows.append(["6 touch current (estimate)", "FAIL", f"value unreadable: {', '.join(unread_y)}"])
+    else:
+        rows.append(["6 touch current (estimate)", "ok" if i_ma <= tc["limit_ma"] else "over",
+                     f"{fmt_si(cy, 'F')} Y at {hz} Hz -> {i_ma:.3f} mA (limit {tc['limit_ma']} mA, unverified)"])
+    if i_ma > tc["limit_ma"] and not unread_y:
+        acc = accepted.get("touch_current")
+        try:
+            cap = float(acc.get("max_ma")) if acc else None
+        except (TypeError, ValueError):
+            cap = None
+        if cap is not None and i_ma <= cap + 1e-9:
+            rows[-1][1] = "accepted"
+            notes.append(f"6. estimated touch current {i_ma:.3f} mA is above {tc['limit_ma']} mA: ACCEPTED by the user "
+                         f"up to {cap:g} mA ({acc['reason']}). Measure it on the built board.")
+        else:
+            why = ("; the recorded acceptance covers only up to "
+                   f"{cap:g} mA" if cap is not None else "")
+            problems.append(f"6. estimated touch current {i_ma:.3f} mA is above the {tc['limit_ma']} mA limit "
+                            f"(unverified; measure it){why}. Reduce the Y capacitance, or "
+                            + accept_hint("touch_current", f', "max_ma": {math.ceil(i_ma * 1000) / 1000:g}'))
 
     # 7. protective earth
     pclass = str(s.get("product_class", "")).upper()
@@ -312,6 +382,7 @@ def run_checks(comps: list, nets: dict, s: dict, by_class: dict) -> tuple:
 
 def main(argv: list) -> int:
     project = Path(argv[0]).resolve() if argv else Path.cwd()
+    remove_reports(project, "mains-check")       # a setup error must not leave an old pass
     try:
         rows, problems, notes = analyse(project)
     except SetupError as exc:

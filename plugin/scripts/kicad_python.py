@@ -9,6 +9,7 @@ same script and arguments with KiCad's Python, and exits with its exit code. So
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -52,11 +53,29 @@ def quiet() -> None:
             if avail is not None and not avail():
                 return
             wx.App(False)
-        wx.Log.SetActiveTarget(wx.LogStderr())
+
+        class _Log(wx.Log):              # stderr, without KiCad's start-up noise
+            def DoLogTextAtLevel(self, level, msg):
+                if not NOISE.search(msg):
+                    sys.stderr.write(msg + "\n")
+        global _LOG
+        _LOG = _Log()                    # kept alive: wx holds only a pointer
+        wx.Log.SetActiveTarget(_LOG)
     except KeyboardInterrupt:
         raise
     except BaseException:                # wx raises SystemExit when there is no display
         pass
+
+
+# Lines KiCad's Python prints that say nothing about the job (wx registering its image handlers a second time,
+# SWIG's note on a wrapper it cannot free): they are dropped from every answer and never decide an exit code.
+NOISE = re.compile(r"Adding duplicate image handler for|swig/python detected a memory leak of type")
+_LOG = None
+
+
+def clean(text: str) -> str:
+    """TEXT without KiCad's noise lines."""
+    return "\n".join(l for l in (text or "").splitlines() if not NOISE.search(l))
 
 
 def ensure(script: str) -> None:

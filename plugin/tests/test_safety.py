@@ -122,7 +122,7 @@ def net(*nodes):
 
 
 GOOD_COMPS = [comp("J1", "MAINS_IN"), comp("F1", "T1A"), comp("RV1", "S07K275"), comp("C1", "0.47uF X2"),
-              comp("R1", "1M"), comp("R2", "1M"), comp("C2", "1nF Y1"), comp("T1", "flyback")]
+              comp("R1", "1M"), comp("R2", "1M"), comp("C2", "1nF Y1"), comp("T1", "flyback", insulation="reinforced")]
 GOOD_NETS = {"/L_IN": net("J1.1", "F1.1"), "/N_IN": net("J1.2", "RV1.2", "C1.2", "R2.2"),
              "/L_F": net("F1.2", "RV1.1", "C1.1", "R1.1"), "/MID": net("R1.2", "R2.1"),
              "/HV": net("C2.1", "T1.1"), "/GND": net("C2.2", "T1.3")}
@@ -194,6 +194,9 @@ def test_hs_pairs():
     check("hs: DP/DM is not a KiCad pair by name", not hs_rules.kicad_pair_names("/USB_DP", "/USB_DM"))
     block = hs_rules.rule_block(HS)
     check("hs: rule block has skew and length rules", "constraint skew (max 1.0mm)" in block and "constraint length (max 50mm)" in block)
+    check("hs: a pair KiCad sees gets a P/N skew rule", "(constraint skew (max 1.0mm) (within_diff_pairs))" in block)
+    dpdm = hs_rules.rule_block({"pairs": [{"name": "U", "p": "/USB_DP", "n": "/USB_DM", "max_skew_mm": 1.0}]})
+    check("hs: DP/DM (not a KiCad pair) keeps the plain skew rule", "within_diff_pairs" not in dpdm, dpdm)
 
 
 # --------------------------------------------------------------- EMC harmonic plan

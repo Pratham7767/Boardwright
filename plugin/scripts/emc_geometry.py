@@ -11,7 +11,6 @@ tracks, summed over layers), net_distance, pad_distance, track_length, edge_clea
 A referenced footprint, pad or net that does not exist is a setup error (exit 2), never skipped.
 Exit 1 only if a row with severity CRITICAL fails; HIGH/MEDIUM/LOW are reported.
 """
-import glob
 import json
 import math
 import os
@@ -38,10 +37,17 @@ def die(msg):
 if len(sys.argv) != 2:
     die("usage: emc_geometry.py <project_dir>")
 PROJ = os.path.abspath(sys.argv[1])
+for _ext in (".json", ".md"):        # a setup error below must not leave the previous run's pass
+    try:
+        os.remove(os.path.join(PROJ, "reports", "emc-geometry" + _ext))
+    except OSError:
+        pass
 if not os.path.isdir(PROJ):
     die("not a directory: " + PROJ)
-pcbs = glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pcb"))
-if len(glob.glob(os.path.join(glob.escape(PROJ), "*.kicad_pro"))) != 1:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bw_project import kicad_files  # noqa: E402  (ignores KiCad's _autosave-* and backup files)
+pcbs = [str(p) for p in kicad_files(PROJ, ".kicad_pcb")]
+if len(kicad_files(PROJ, ".kicad_pro")) != 1:
     die("expected exactly one *.kicad_pro in " + PROJ)
 if len(pcbs) != 1:
     die(f"expected exactly one *.kicad_pcb in {PROJ}, found {len(pcbs)}")
@@ -49,7 +55,7 @@ CFG_PATH = os.path.join(PROJ, "boardwright.json")
 if not os.path.isfile(CFG_PATH):
     die("missing " + CFG_PATH)
 try:
-    CFG = json.load(open(CFG_PATH, encoding="utf-8"))
+    CFG = json.load(open(CFG_PATH, encoding="utf-8-sig"))
 except ValueError as e:
     die(f"cannot parse {CFG_PATH}: {e}")
 EC = CFG.get("emc")
@@ -63,7 +69,8 @@ if __name__ == "__main__":
 import pcbnew  # noqa: E402  (only available in KiCad's Python)
 
 B = pcbnew.LoadBoard(pcbs[0])
-pcbnew.ZONE_FILLER(B).Fill(B.Zones())     # in memory only; never saved
+if pcbnew.ZONE_FILLER(B).Fill(B.Zones()) is False:     # in memory only; never saved
+    die("the zone refill failed: copper is missing in memory, so the distances would be too optimistic")
 ERR = B.GetDesignSettings().m_MaxError
 COPPER = [L for L in B.GetEnabledLayers().CuStack()]
 

@@ -1,0 +1,44 @@
+{
+ "code": 200,
+ "msg": null,
+ "result": {
+  "productCode": "C2757850",
+  "productModel": "AHT20",
+  "brandNameEn": "Aosong",
+  "productNameEn": "Fully calibrated temperature and humidity sensor with digital output and IC interface",
+  "productDescEn": null,
+  "stockNumber": 10364,
+  "minBuyNumber": 1,
+  "smtLabel": "EXPAND",
+  "productCycle": "normal",
+  "isNotOverstock": false,
+  "pdfUrl": "https://datasheet.lcsc.com/datasheet/pdf/4041f814f74dc23f80e16d036fbdeb72.pdf?productCode=C2757850",
+  "productPriceList": [
+   {
+    "ladder": 1,
+    "usdPrice": 0.7961
+   },
+   {
+    "ladder": 10,
+    "usdPrice": 0.6789
+   },
+   {
+    "ladder": 30,
+    "usdPrice": 0.5946
+   },
+   {
+    "ladder": 100,
+    "usdPrice": 0.5253
+   },
+   {
+    "ladder": 500,
+    "usdPrice": 0.446
+   },
+   {
+    "ladder": 1000,
+    "usdPrice": 0.4328
+   }
+  ]
+ },
+ "_recorded": "2026-12-03, trimmed to the fields lcsc.py reads"
+}

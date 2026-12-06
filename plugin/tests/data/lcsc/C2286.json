@@ -1,0 +1,44 @@
+{
+ "code": 200,
+ "msg": null,
+ "result": {
+  "productCode": "C2286",
+  "productModel": "KT-0603R",
+  "brandNameEn": "Hubei KENTO Elec",
+  "productNameEn": "LED RED WATER CLEAR 0603 SMD",
+  "productDescEn": "Red 645nm LED Indication - Discrete 2.4V 0603",
+  "stockNumber": 5287300,
+  "minBuyNumber": 100,
+  "smtLabel": "BASE",
+  "productCycle": "normal",
+  "isNotOverstock": false,
+  "pdfUrl": "https://datasheet.lcsc.com/datasheet/pdf/011ec3e8cb1e825f6961d29bc4db4c7a.pdf?productCode=C2286",
+  "productPriceList": [
+   {
+    "ladder": 100,
+    "usdPrice": 0.0078
+   },
+   {
+    "ladder": 1000,
+    "usdPrice": 0.0059
+   },
+   {
+    "ladder": 4000,
+    "usdPrice": 0.0046
+   },
+   {
+    "ladder": 8000,
+    "usdPrice": 0.004
+   },
+   {
+    "ladder": 48000,
+    "usdPrice": 0.0038
+   },
+   {
+    "ladder": 100000,
+    "usdPrice": 0.0036
+   }
+  ]
+ },
+ "_recorded": "2026-12-03, trimmed to the fields lcsc.py reads"
+}

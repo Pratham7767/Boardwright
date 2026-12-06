@@ -7,21 +7,25 @@ Usage:  python plan.py [project_dir] [--all] [--json] [--mermaid]
 Reads pipeline.json (next to this script) and the project folder, and prints which steps are ready
 (and which can run together), which wait on the user, which were reopened because a design file
 changed, and which gates failed. It never edits design files. The only file it writes is
-<project>/reports/plan-state.json, and only for --done / --undone.
+<project>/reports/plan-state.json: for --done / --undone, and a snapshot of the design files' content hashes
+(so a copy, clone or unzip with new file times does not reopen steps, and a restored older file does).
 
 A node is DONE when its evidence holds (a report, a gates.json row, a json file ...), or when it has
 no evidence and was marked with --done, or when it has no evidence and a later node that needs it
 (transitively) is done by evidence. A GATE node is done only by evidence; --done refuses it.
-Staleness is computed strictly from file modified times.
+Staleness: a design file counts as changed after the evidence when its content differs from the recorded hash
+and its modified time is newer than the record, or when an older file was put back (different content, older time).
 
 Exit 0 normally, 2 on setup problems or a refused --done / --undone.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 # Paths and part names can be non-English (e.g. OneDrive\文档); a pipe on Windows defaults to cp1252.
@@ -37,8 +41,9 @@ PIPELINE = HERE / "pipeline.json"
 MAX_LINES = 30
 KINDS = ("model", "script", "helper", "user", "gate")
 WHENS = ("hazardous", "fast", "machine_assembly", "review")
-DESIGN_KINDS = {"sch": "*.kicad_sch", "pcb": "*.kicad_pcb", "dru": "*.kicad_dru", "pro": "*.kicad_pro"}
-EVIDENCE_KEYS = ("file", "file_contains", "gate", "json_ok", "glob_min", "config_key")
+DESIGN_KINDS = {"sch": "*.kicad_sch", "pcb": "*.kicad_pcb", "dru": "*.kicad_dru", "pro": "*.kicad_pro",
+                "cfg": "boardwright.json"}
+EVIDENCE_KEYS = ("file", "file_contains", "gate", "json_ok", "glob_min", "config_key", "glob_per")
 STAGE_NAMES = {1: "spec", 2: "parts", 3: "power budget", 4: "schematic", 5: "layout", 6: "EMC / SI",
                7: "BOM", 8: "release"}
 
@@ -132,6 +137,8 @@ def _evidence_paths(ev):
         return [ev["json_ok"]]
     if "glob_min" in ev:
         return [ev["glob_min"][0]]
+    if "glob_per" in ev:
+        return [ev["glob_per"][0]]
     return []
 
 
@@ -198,25 +205,94 @@ def read_text(p):
 
 def read_json(p):
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json.loads(p.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
 
 
+_NOT_DESIGN_DIRS = {"fab", "reports", "scripts", "datasheets", "__pycache__", "node_modules"}
+
+
+def design_paths(project, pat):
+    """The files of a design kind. Schematic sheets are found in sub-folders too (a hierarchical sheet may live
+    in one: editing it must reopen the schematic gates); every other kind is a project-root file."""
+    project = Path(project)
+    if pat != "*.kicad_sch":
+        return sorted(project.glob(pat))
+    found = []
+    for root, dirs, files in os.walk(project):
+        dirs[:] = [d for d in dirs if d not in _NOT_DESIGN_DIRS and not d.startswith(".")
+                   and not d.endswith("-backups")]
+        found += [Path(root) / fn for fn in files if fn.endswith(".kicad_sch")]
+    return sorted(found)
+
+
+def _rel(project, f):
+    try:
+        return f.relative_to(project).as_posix()
+    except ValueError:
+        return f.name
+
+
 def design_files(project):
-    """kind -> (newest mtime, file name) for the design files in the project root."""
+    """kind -> (newest mtime, file name) for the design files (file times only)."""
     out = {}
     for kind, pat in DESIGN_KINDS.items():
         best = None
-        for f in project.glob(pat):
+        for f in design_paths(project, pat):
             if f.name.startswith("_autosave") or not f.is_file():
                 continue
             m = f.stat().st_mtime
             if best is None or m > best[0]:
-                best = (m, f.name)
+                best = (m, _rel(project, f))
         if best:
             out[kind] = best
     return out
+
+
+def design_hashes(project):
+    """kind -> sha1 over the names and contents of the design files of that kind."""
+    out = {}
+    for kind, pat in DESIGN_KINDS.items():
+        h, any_file = hashlib.sha1(), False
+        for f in design_paths(project, pat):
+            if f.name.startswith("_autosave") or not f.is_file():
+                continue
+            try:
+                data = f.read_bytes()
+            except OSError:
+                continue
+            h.update(_rel(project, f).encode("utf-8", "replace") + b"\0" + data + b"\0")
+            any_file = True
+        if any_file:
+            out[kind] = h.hexdigest()
+    return out
+
+
+def effective_design(project, state, files=None, hashes=None, now=None):
+    """-> (design, snapshot). design: kind -> (time the content became current, file name), the time the evidence
+    is compared with. snapshot: the record to keep in plan-state.json {kind: {hash, mtime}}.
+    Same content as recorded: the recorded time (new file times from a copy or unzip change nothing).
+    New content with a newer file time: the file time (a normal edit). New content with an older or equal file time
+    (an older file put back): now. No record yet (old state file): the file time, as before."""
+    files = design_files(project) if files is None else files
+    hashes = design_hashes(project) if hashes is None else hashes
+    now = time.time() if now is None else now
+    rec = state.get("design") if isinstance(state.get("design"), dict) else {}
+    design, snap = {}, {}
+    for kind, (mtime, name) in files.items():
+        h = hashes.get(kind)
+        r = rec.get(kind) if isinstance(rec.get(kind), dict) else None
+        if r and h and r.get("hash") == h and isinstance(r.get("mtime"), (int, float)):
+            eff = r["mtime"]
+        elif r and h and isinstance(r.get("mtime"), (int, float)):
+            eff = mtime if mtime > r["mtime"] else now
+        else:
+            eff = mtime
+        design[kind] = (eff, name)
+        if h:
+            snap[kind] = {"hash": h, "mtime": eff}
+    return design, snap
 
 
 def project_properties(project, cfg):
@@ -231,16 +307,48 @@ def project_properties(project, cfg):
     return props
 
 
+def _config_hazardous(cfg):
+    """boardwright.json says the board is hazardous: a barrier section, safety.mains, a safety domain of kind
+    'mains' (or one that is mains-referenced), or any safety.barriers."""
+    if not isinstance(cfg, dict):
+        return False
+    if "barrier" in cfg:
+        return True
+    s = cfg.get("safety")
+    if not isinstance(s, dict):
+        return False
+    if s.get("mains") or s.get("barriers"):
+        return True
+    doms = s.get("domains")
+    if isinstance(doms, dict):
+        doms = [dict(v, name=k) if isinstance(v, dict) else {} for k, v in doms.items()]
+    return any(isinstance(d, dict) and (d.get("kind") == "mains" or d.get("mains_referenced"))
+               for d in doms or [])
+
+
+# the unanswered template choices: these are not answers
+_FAST_PLACEHOLDERS = {"yes / no", "none / list them", "none / list", "list them / none", "list / none", "none / ..."}
+_FAST_NONE = {"n/a", "na", "no", "none", "nil", "-", "--", "\u2014", "not applicable"}
+
+
+def _fast_answer(val):
+    """True when a 'fast interfaces' answer lists a fast interface."""
+    v = " ".join(val.strip().strip(".").split())
+    if not v or v in _FAST_PLACEHOLDERS or v in _FAST_NONE:
+        return False
+    return not (v.startswith("none") or v.startswith("-") or v.startswith("n/a") or v.startswith("no "))
+
+
 def _base_properties(project, cfg):
     props = set()
-    if isinstance(cfg, dict) and "barrier" in cfg:
+    if _config_hazardous(cfg):
         props.add("hazardous")
     pm = project / "PROJECT.md"
     if not pm.is_file():
         return props
     text = read_text(pm)
     # "yes / no" is the template's unanswered placeholder, not an answer
-    if re.search(r"(?i)(mains-connected|hazardous voltage|isolation barrier)[\s*:|`]*yes\b(?!\s*/)", text):
+    if re.search(r"(?i)(mains[\s-]connected|hazardous voltage|isolation barrier)[\s*:|`]*yes\b(?!\s*/)", text):
         props.add("hazardous")
     for line in text.splitlines():
         key = val = None
@@ -254,20 +362,29 @@ def _base_properties(project, cfg):
                 key, val = m.group(1).strip().lower(), m.group(2).strip("*` ").lower()
         if not key:
             continue
+        if key.startswith("fast interfaces"):
+            # a real answer such as "USB 2.0 FS / SPI 20 MHz" has " / " in it; only the template text is skipped
+            if _fast_answer(val):
+                props.add("fast")
+            continue
         if " / " in val or val.startswith("/"):      # an unanswered template choice such as "hand / machine"
             continue
         if key.startswith("assembly") and "machine" in val:
             props.add("machine_assembly")
-        if key.startswith("fast interfaces") and val and not val.startswith("none") and not val.startswith("-"):
-            props.add("fast")
     return props
 
 
 # ---------------------------------------------------------------- evidence
 
-_GATE_LABEL = re.compile(r"^[\s>*#\-_]*(gate(\s+status|\s+result)?|result)\s*\**\s*[:–—-]", re.I)
+_GATE_LABEL = re.compile(r"^[\s>*#\-_]*(gate(\s+status|\s+result)?|result)\s*\**\s*[:\u2013\u2014-]", re.I)
 _GATE_HEAD = re.compile(r"^\s*#+\s*(gate(\s+status|\s+result)?|result)\s*$", re.I)
-_GATE_BAD = re.compile(r"\bFAIL(ED)?\b|NOT\s+PASS|\(\s*open\s*\)|^[\s>*#\-_]*(gate|result)[^:]*:\s*\**\s*open\b", re.I)
+_GATE_BAD = re.compile(r"\bFAIL(ED|S|URES?)?\b|NOT\s+PASS|\(\s*open\s*\)|^[\s>*#\-_]*(gate|result)[^:]*:\s*\**\s*open\b", re.I)
+# "0 FAIL items", "0 errors": a zero count is good news, not a failure word
+_GATE_ZERO = re.compile(r"\b0\s+(fail\w*|errors?|violations?|open|unresolved|blocking)\b", re.I)
+# wording that qualifies or negates a PASS: "not yet", "except", "but", "2 failures remain", "3 open"
+_GATE_QUALIFIED = re.compile(r"\b(not(?!\s+applicable)|never|yet|except|unless|but|however|although|remain\w*)\b|n't|"
+                             r"\b[1-9]\d*\s+(fail\w*|errors?|violations?|open|unresolved|blocking|critical)\b", re.I)
+_GATE_LEAD = re.compile(r"^[\s>*#\-_`(\[]*(gate(\s+status|\s+result)?|result)\s*\**\s*[:\u2013\u2014-]+[\s*_`(\[]*", re.I)
 
 
 def _gate_lines(text):
@@ -283,15 +400,85 @@ def _gate_lines(text):
     return out
 
 
+def _gate_line_passes(ln, pat):
+    """A gate line is a pass when the word comes first after the label ('Gate: PASS', 'Gate status: **PASSED**,
+    with stage 2 still open') and nothing negates or qualifies it ('not yet PASS', 'PASS, 2 failures remain').
+    Under a '## Gate' heading any sentence with the word counts, with the same exclusions."""
+    body = _GATE_ZERO.sub("", ln)
+    first = re.split(r"\.\s", body, maxsplit=1)[0]          # the first sentence says what the gate is
+    if _GATE_BAD.search(body) or _GATE_QUALIFIED.search(first):
+        return False
+    m = _GATE_LEAD.match(ln)
+    if m:
+        return bool(pat.match(ln[m.end():]))
+    return bool(pat.search(ln))
+
+
 def _gate_line_evidence(rel, needle, text, mtime):
     pat = re.compile(r"\b" + re.escape(needle) + r"(ED)?\b", re.I)
     lines = _gate_lines(text)
-    failed = next((ln.strip() for ln in lines if _GATE_BAD.search(ln)), None)
+    failed = next((ln.strip() for ln in lines if _GATE_BAD.search(_GATE_ZERO.sub("", ln))), None)
     if failed:
         return "fail", f"{rel}: " + clip(failed, 70), mtime
-    if any(pat.search(ln) for ln in lines):
+    if any(_gate_line_passes(ln, pat) for ln in lines):
         return "ok", f"{rel} has a {needle} gate line", mtime
+    qualified = next((ln.strip() for ln in lines if pat.search(ln) and not _gate_line_passes(ln, pat)), None)
+    if qualified:
+        return "fail", f"{rel}: gate line is qualified or negated: " + clip(qualified, 60), mtime
     return "none", f"{rel} has no {needle} gate line yet", mtime
+
+
+# ---------------------------------------------------------------- distinct parts in the schematic
+
+_SEXP_TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+')
+_MPN_NAMES = ("mpn", "mfr part", "manufacturer_part_number", "manufacturer part number", "manufacturer part")
+
+
+def _sexp(text):
+    """Parse KiCad s-expression text into nested lists (strings unquoted)."""
+    stack, cur = [], []
+    for t in _SEXP_TOKEN.findall(text):
+        if t == "(":
+            stack.append(cur)
+            cur = []
+        elif t == ")":
+            if stack:
+                done, cur = cur, stack.pop()
+                cur.append(done)
+        else:
+            cur.append(t[1:-1].replace('\\"', '"') if t.startswith('"') else t)
+    return cur[0] if cur and isinstance(cur[0], list) else []
+
+
+# generic parts (resistors, capacitors, inductors, test points, holes, jumpers): one series catalogue covers many
+_GENERIC_REF = re.compile(r"^(R|C|L|FB|TP|H|MH|JP|SJ|RN|RV)\d*[A-Za-z]*\d*$|^(R|C|L|FB|TP|MH|JP|SJ)[A-Za-z]?\d+$")
+
+
+def distinct_parts(project):
+    """Number of distinct parts on the board: placed symbols (not power symbols, not #refs) counted once per MPN,
+    or per value + footprint when a symbol has no MPN. Generic parts (R, C, L, FB, test points, holes, jumpers)
+    are not counted: one series catalogue covers many of them. 0 when the schematic cannot be read."""
+    keys = set()
+    for f in design_paths(project, "*.kicad_sch"):
+        if f.name.startswith("_autosave"):
+            continue
+        root = _sexp(read_text(f))
+        for node in root[1:] if root else []:
+            if not isinstance(node, list) or not node or node[0] != "symbol":
+                continue
+            lib = next((c[1] for c in node if isinstance(c, list) and len(c) > 1 and c[0] == "lib_id"), "")
+            if not lib:
+                continue
+            props = {c[1].lower(): c[2] for c in node
+                     if isinstance(c, list) and len(c) > 2 and c[0] == "property" and isinstance(c[1], str)
+                     and isinstance(c[2], str)}
+            if str(lib).startswith("power:") or props.get("reference", "").startswith("#"):
+                continue
+            mpn = next((props[n].strip() for n in _MPN_NAMES if props.get(n, "").strip()), "")
+            if _GENERIC_REF.match(props.get("reference", "")):
+                continue
+            keys.add(("mpn", mpn.upper()) if mpn else ("val", props.get("value", ""), props.get("footprint", "")))
+    return len(keys)
 
 
 def eval_evidence(node, project, cfg):
@@ -343,6 +530,17 @@ def eval_evidence(node, project, cfg):
         if len(files) >= n:
             return "ok", f"{len(files)} x {pat}", max(f.stat().st_mtime for f in files)
         return "none", f"{len(files)} of {n} x {pat}", None
+    if "glob_per" in ev:
+        pat, per = ev["glob_per"]
+        files = [f for f in project.glob(pat) if f.is_file()]
+        if per == "parts":
+            need, what = distinct_parts(project), "distinct parts in the schematic"
+        else:
+            need, what = len([f for f in project.glob(per) if f.is_file()]), f"files {per}"
+        need = max(need, 1)
+        if len(files) >= need:
+            return "ok", f"{len(files)} x {pat} for {need} {what}", max(f.stat().st_mtime for f in files)
+        return "none", f"{len(files)} of {need} x {pat} (one per {what[:-1] if what.endswith('s') else what})", None
     if "config_key" in ev:
         cp = project / "boardwright.json"
         if isinstance(cfg, dict) and ev["config_key"] in cfg:
@@ -362,6 +560,8 @@ def describe_evidence(ev):
         return f"{ev['json_ok']} ({ev.get('zero_key') or ev.get('true_key')} ok)"
     if "glob_min" in ev:
         return f"{ev['glob_min'][1]}+ files {ev['glob_min'][0]}"
+    if "glob_per" in ev:
+        return f"one file {ev['glob_per'][0]} per {ev['glob_per'][1] if ev['glob_per'][1] != 'parts' else 'distinct part in the schematic'}"
     return f"boardwright.json key '{ev.get('config_key')}'"
 
 
@@ -405,12 +605,23 @@ def parse_at(s):
 
 def compute(nodes, order, anc, project):
     cfg = read_json(project / "boardwright.json") if (project / "boardwright.json").is_file() else None
+    cfg_problem = None
+    if cfg is None and (project / "boardwright.json").is_file():
+        cfg_problem = ("SETUP PROBLEM: boardwright.json cannot be read (not valid JSON, or not UTF-8). The plan is "
+                       "computed WITHOUT it, so conditions such as hazardous and config evidence are missing; "
+                       "fix the file first")
     props = project_properties(project, cfg)
-    design = design_files(project)
     state = load_state(project)
+    design, snap = effective_design(project, state)
+    if state.get("design") != snap:
+        state["design"] = snap
+        try:
+            save_state(project, state)       # the hash snapshot; a read-only folder just means no snapshot
+        except OSError:
+            pass
     mdone = state["done"]
 
-    skip_override, override_notes = set(), []
+    skip_override, override_notes = set(), ([cfg_problem] if cfg_problem else [])
     ov = cfg.get("pipeline_overrides") if isinstance(cfg, dict) else None
     if isinstance(ov, dict):
         for nid in ov.get("skip", []) or []:
@@ -487,7 +698,9 @@ def compute(nodes, order, anc, project):
                 i["state"], i["how"] = "done", "manual"
                 i["detail"] = str(mark.get("note") or "")
             i["at"] = at
-        elif desc_ev[nid]:
+        elif desc_ev[nid] and n["kind"] != "user":
+            # a later step's evidence shows this step happened; never for the user's own steps (the user
+            # confirms those: plan.py done), since evidence can exist without them (an empty board passes ERC)
             i["state"], i["how"] = "done", "inferred"
 
     # failed gates send work back to loop_to (only to nodes that have no evidence)

@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src file: data: blob:; frame-src file:; connect-src 'none'">
+<title>Boardwright Studio</title>
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="brand"><span class="logo"></span><div><div id="pname" class="pname">Board</div><div class="dim small">Boardwright Studio</div></div></div>
+
+    <section class="card" id="ready-card">
+      <div class="row between"><b>Board readiness</b><button class="link" id="checks-btn" title="Run ERC, DRC and every gate on the saved files">Run checks</button></div>
+      <div id="ready-line" class="big">checking…</div>
+      <div class="bar"><div id="ready-bar"></div></div>
+      <div id="ready-sub" class="dim small"></div>
+      <details id="ready-list-wrap"><summary class="small">Every check</summary><ul id="ready-list" class="checks"></ul></details>
+    </section>
+
+    <div id="chips" class="chips"></div>
+
+    <section class="card" id="cost-card">
+      <div class="row between"><b>Price estimate</b><button class="link" id="cost-btn">Estimate</button></div>
+      <div id="cost-body" class="dim small">Board, parts (live LCSC prices) and JLCPCB assembly, before you order: tweak the board, then estimate again.</div>
+    </section>
+
+    <section class="card agent" id="agent-card">
+      <div id="agent-line" class="dim">The AI is idle. Ask in the chat, or:</div>
+      <div class="row gap">
+        <button class="primary" id="finish-btn" title="Carry on with the next stage. It stops when it needs you.">Finish it for me</button>
+        <button id="route-btn" title="Route the board with the local routing engine, through the chat">Auto-route</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <b>Next steps</b>
+      <ul id="next" class="plain small"></ul>
+    </section>
+
+    <section class="card">
+      <b>Steps</b> <span class="dim small">(undo any of them from the chat)</span>
+      <div id="steps" class="steps"></div>
+    </section>
+
+    <section class="card">
+      <b>Datasheet pages the reports cite</b>
+      <div id="cites" class="cites small"></div>
+    </section>
+  </aside>
+
+  <main>
+    <nav id="tabs">
+      <button data-tab="sch" class="on">Schematic</button>
+      <button data-tab="pcb">PCB</button>
+      <button data-tab="3d">3D</button>
+      <button data-tab="mech">Mech</button>
+      <button data-tab="code">Code</button>
+      <button data-tab="share">Share</button>
+      <span class="grow"></span>
+      <span id="busy" class="dim small"></span>
+      <span id="live-note" class="dim small" aria-live="polite"></span>
+      <label class="small live-toggle" title="Redraw the pictures by themselves when the schematic or board is saved"><input type="checkbox" id="live-on" checked> Live preview</label>
+      <button id="refresh-btn" title="Draw the pictures again">Refresh</button>
+      <button id="download-btn" class="primary">Download</button>
+    </nav>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <section class="tab on" id="tab-sch"><div class="view" id="sch-view"><div class="pane"></div></div>
+      <div class="hint">Drag to move, wheel to zoom, double-click to fit. Edit in KiCad's Schematic Editor; this repaints when the file is saved.</div></section>
+    <section class="tab" id="tab-pcb"><div class="view" id="pcb-view"><div class="pane"></div></div>
+      <div class="hint">Copper on both sides, silkscreen and outline. The board itself is in KiCad's PCB Editor.</div></section>
+    <section class="tab" id="tab-3d">
+      <div class="row gap toolbar"><button data-pic="iso" class="on">Angle</button><button data-pic="top">Top</button><button data-pic="bottom">Bottom</button><button id="turn-btn">Turn it</button></div>
+      <div class="view" id="d3-view"><div class="pane"></div></div>
+      <canvas id="d3-gl" class="gl hidden"></canvas>
+    </section>
+    <section class="tab" id="tab-mech">
+      <div class="mech">
+        <div class="mech-side">
+          <b>Case</b>
+          <label>Wall (mm) <input type="number" id="o-wall" value="2" step="0.2" min="1" max="5"></label>
+          <label>Gap to board (mm) <input type="number" id="o-gap" value="0.5" step="0.1" min="0.1" max="5"></label>
+          <label>Room over parts (mm) <input type="number" id="o-top_clear" value="1.5" step="0.5" min="0.5" max="20"></label>
+          <label>Lid (mm) <input type="number" id="o-lid" value="2" step="0.2" min="1" max="5"></label>
+          <label>Lid fit (mm) <input type="number" id="o-fit" value="0.2" step="0.05" min="0.05" max="1"></label>
+          <label class="check"><input type="checkbox" id="o-lid_holes" checked> Holes over buttons, LEDs, displays</label>
+          <label class="check"><input type="checkbox" id="o-caps" checked> Button caps</label>
+          <button class="primary" id="case-btn">Build the case</button>
+          <div id="case-size" class="dim small"></div>
+          <div class="row gap"><label class="check"><input type="checkbox" id="show-lid" checked> Lid</label>
+            <label class="check"><input type="checkbox" id="explode"> Lift lid</label></div>
+          <b>Findings</b><ul id="case-findings" class="findings"></ul>
+          <b>Openings</b><ul id="case-openings" class="plain small"></ul>
+          <b>Files</b><ul id="case-files" class="plain small"></ul>
+        </div>
+        <canvas id="mech-gl" class="gl"></canvas>
+      </div>
+    </section>
+    <section class="tab" id="tab-code">
+      <div class="code">
+        <div class="code-side">
+          <div class="row gap wrap">
+            <button id="pinmap-btn" title="firmware/include/pins.h from the schematic's nets">Pin map from schematic</button>
+            <button id="fw-ai-btn" title="The AI writes or changes the firmware, with the pin map">Ask AI</button>
+          </div>
+          <div class="row gap wrap">
+            <button id="build-btn">Build</button><button id="upload-btn">Upload</button><button id="vscode-btn">VS Code</button>
+          </div>
+          <div id="fw-tool" class="dim small"></div>
+          <ul id="fw-files" class="files"></ul>
+          <div class="row gap"><input id="new-file" placeholder="firmware/src/main.cpp"><button id="new-btn">New</button></div>
+        </div>
+        <div class="code-main">
+          <div class="row between"><span id="fw-path" class="dim small">No file open</span><button id="save-btn" class="primary">Save</button></div>
+          <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+        </div>
+      </div>
+    </section>
+    <section class="tab" id="tab-share">
+      <div class="share">
+        <section class="card">
+          <b>Send this board to someone</b>
+          <p class="dim small">Makes a zip with the KiCad project, every .md and .json note in it (PROJECT.md, HANDOFF.md, the reports, which can name folders on this computer), the release files and a snapshot page anyone can open in a browser. Nothing is uploaded: you send the zip yourself.</p>
+          <label class="check"><input type="checkbox" id="share-ds"> Include datasheets (check you may pass them on)</label>
+          <div class="row gap"><button class="primary" id="share-btn">Make the zip</button></div>
+          <div id="share-out" class="small"></div>
+        </section>
+        <section class="card">
+          <b>Work on it together</b>
+          <p class="dim small">Boardwright lets one person edit at a time (the edit lock) and keeps every step. To share the work, keep the project in a git repository with a remote (GitHub, GitLab…), then pull before you start and push when you stop.</p>
+          <div id="collab" class="small"></div>
+          <div class="row gap"><button id="pull-btn">Pull</button><button id="push-btn">Push</button><button id="collab-btn">Check again</button></div>
+        </section>
+      </div>
+    </section>
+
+    <footer id="foot"><span id="order-line"></span></footer>
+  </main>
+</div>
+
+<div id="modal" class="modal hidden"><div class="modal-box"><div class="row between"><b id="modal-title"></b><button id="modal-close" class="link">Close</button></div><div id="modal-body"></div></div></div>
+<div id="toasts"></div>
+<script src="viewer.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

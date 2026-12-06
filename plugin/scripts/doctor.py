@@ -114,6 +114,21 @@ def main():
             add(f"project *{ext}", "ok" if len(n) == 1 else "warn",
                 n[0].name if len(n) == 1 else f"{len(n)} found in {proj}",
                 "" if len(n) == 1 else "Keep exactly one in the project root")
+        try:
+            import history
+            warn = history.hooks_warning(proj) if proj.is_dir() else ""
+        except Exception:
+            warn = ""
+        add("Claude Code hooks", "warn" if warn else "ok", warn or "have run in this project (or no session has yet)",
+            "Run `python --version` or `py -3 --version` in a terminal; fix or install Python, restart Claude Code"
+            if warn else "")
+        synced = [n for n in ("OneDrive", "Dropbox", "Google Drive", "GoogleDrive", "iCloud", "Box Sync", "Nextcloud",
+                              "Mobile Documents", "pCloud") if n.lower() in str(proj).lower()]
+        add("project folder not cloud-synced", "warn" if synced else "ok",
+            f"{proj} is inside a {synced[0]} folder" if synced else "no sync folder in the path",
+            "A sync client can hold the design history (.boardwright) and the edit lock open, which makes edits "
+            "refuse or fail; keep the project outside the synced folder, or pause syncing while you work"
+            if synced else "")
         running = []
         if os.name == "nt":
             p = sh(["tasklist"])

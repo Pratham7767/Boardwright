@@ -101,6 +101,11 @@ def fetch(lcsc: str) -> dict:
             payload = json.loads(r.read(2_000_000).decode("utf-8", errors="replace"))   # a product page is ~10 kB
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
+    # "no such part" is `"result": null`. A reply of any other shape without a product (throttle or captcha JSON)
+    # is no answer: it must not be cached as "not found" for a week.
+    if not (isinstance(payload, dict) and "result" in payload and (payload["result"] is None
+                                                                    or isinstance(payload["result"], dict))):
+        return {"error": "unrecognised reply from LCSC (throttled or blocked?)"}
     return extract(payload)
 
 
@@ -178,11 +183,14 @@ def run(parts: list, cache: dict, today: date, refresh: bool = False, offline: b
         if hit:
             try:
                 age = (today - datetime.strptime(hit["date"], "%Y-%m-%d").date()).days
-            except (KeyError, ValueError):
+                hit["answer"]
+            except (KeyError, ValueError, TypeError):
                 hit = None
         if hit and ((not refresh and age is not None and age < CACHE_DAYS) or offline):
             ans, row["date"] = hit["answer"], hit["date"]
             row["cached"] = True
+            if age is None or not 0 <= age < CACHE_DAYS:       # only --offline gets here with an old answer
+                row["stale"] = True
         elif offline:
             ans, row["cached"] = {"error": "offline and not in the cache"}, False
             row["date"] = today.isoformat()
@@ -196,6 +204,8 @@ def run(parts: list, cache: dict, today: date, refresh: bool = False, offline: b
             if not ans.get("error"):
                 cache[key] = {"date": row["date"], "answer": ans}
         row["status"], row["words"] = classify(ans, p["mpn"])
+        if row.get("stale"):
+            row["words"] += f"; STALE: cached answer from {row['date']} ({age} days old), may be out of date"
         rows.append(row)
     return rows
 
@@ -213,7 +223,9 @@ def report_data(rows: list) -> dict:
     unv = [r for r in rows if r["status"] == "unverified"]
     hand = [{"refs": r["refs"], "mpn": r["mpn"], "lcsc": r["lcsc"], "status": r["status"], "words": r["words"],
              "links": r["links"]} for r in rows if r["status"] in ("nrnd", "unverified")]
-    return {"rows": rows, "eol_or_nrnd": len(bad), "unverified": len(unv),
+    verified = sum(1 for r in rows if r["status"] in ("active", "nrnd", "eol"))
+    return {"rows": rows, "eol_or_nrnd": len(bad), "unverified": len(unv), "verified": verified,
+            "stale": sum(1 for r in rows if r.get("stale")),
             "pass": not any(r["status"] == "eol" for r in rows), "errors": len(bad), "check_by_hand": hand}
 
 
@@ -230,7 +242,8 @@ def main(argv: list) -> int:
     except (SetupError, Exception) as exc:
         print(f"lifecycle_check: setup problem: {exc}")
         return 2
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    base = os.environ.get("LOCALAPPDATA") or (str(Path.home() / "AppData" / "Local") if os.name == "nt" else
+                                               os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache"))
     cache_path = Path(base) / "Boardwright" / "lifecycle-cache.json"
     cache = load_cache(cache_path)
     rows = run(parts, cache, date.today(), refresh, offline)
@@ -251,11 +264,15 @@ def main(argv: list) -> int:
     if unv:
         md += ["", "## Unverified: check by hand", ""]
         md += [f"- {', '.join(r['refs'])} {r['mpn']}: {r['words']}. " + " ; ".join(r["links"]) for r in unv]
-    write_report(project, "lifecycle", report_data(rows), md)
+    if os.environ.get("BOARDWRIGHT_MCP_READONLY") != "1":
+        write_report(project, "lifecycle", report_data(rows), md)
     w = [max(len(str(c)) for c in col) for col in zip(head[:4], *[t[:4] for t in table])]
     for t in [head[:4]] + [t[:4] for t in table]:
         print("  ".join(str(c).ljust(n) for c, n in zip(t, w)))
-    print(f"Lifecycle: {len(rows)} part(s), {len(bad)} eol/nrnd, {len(unv)} unverified (details: reports/lifecycle.md)")
+    detail = "" if os.environ.get("BOARDWRIGHT_MCP_READONLY") == "1" else " (details: reports/lifecycle.md)"
+    verified, stale = report_data(rows)["verified"], sum(1 for r in rows if r.get("stale"))
+    print(f"Lifecycle: {len(rows)} part(s), {verified} verified, {len(bad)} eol/nrnd, {len(unv)} unverified"
+          + (f", {stale} from an old cache (stale)" if stale else "") + detail)
     return exit_code(rows)
 
 

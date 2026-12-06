@@ -2,7 +2,16 @@
 
 Where Boardwright stands and how to continue, for any Claude (or person) picking it up. Update it at the end of each working session.
 
-**State (2026-11-30): version 0.8.0, on `main`, everything pushed.**
+**Current checkout, 2026-12-02.** The tagged base is `v0.9.0` at `80a89ff`. Studio and the subsequent Claude/Codex fixes are local working-tree changes. The newest shared work record is `COLLAB.md` in the checkout. Preserve existing uncommitted changes. The routing notes below are historical.
+
+## December Claude and Codex handoff
+
+- Claude implemented Studio, provider handoff, DigiKey integration and per-server MCP approval in writable modes. Codex confirmed a live export of an 18-page AP2112 PDF through the Codex CLI and checked that the index and extract existed on disk.
+- A separate Windows issue kept ordinary edits read-only even when the MCP export succeeded. The add-on now passes the explicit project sandbox and inherits only the selected Windows sandbox implementation from the user configuration. On a normal disposable project, PowerShell and a patch both wrote their expected files. Read-only mode refused the test write. This does not change the user's global configuration.
+- The UI now passes the original skill command to the Codex session before translation. Named skills request a model advertised by the local catalog, with low, medium or high reasoning effort. Plain new chats use the provider default. Explicit model choices and OmniRoute retain their own model. Follow-ups keep the active skill tier until another skill starts or the chat is reset. The model request alone is not evidence that an independent review ran.
+- Claude Sonnet reviewed verification claims. Claude Opus reviewed model continuity and release readiness from source. Codex addressed both findings: follow-up model continuity and stale hierarchical design or missing/old release files. Studio also checks planner completion and treats malformed gate evidence as outstanding.
+- DigiKey setup now checks catalog permission as well as OAuth, recognizes exact-match search responses, checks the manufacturer or distributor part number, and can read `reports/07-bom-export.csv`. No credentials were present in the documented sources during Codex's live check. Claude's previous successful lookup is historical. The remaining account check is to enter production credentials through KiCad's DigiKey menu and verify a known MPN. Never put credentials in this handoff.
+- For ongoing maintenance run `python tools/check_all.py` from the repository root. The quick run skips the example-board integration test and does not run the complete routing suite. The project-specific `COLLAB.md` records the latest verification and deployment status.
 
 ## What exists
 - **Claude Code plugin** (`plugin/`): skills `pcb-*`, hooks (`plugin/scripts/edit_hooks.py`: edit lock, history, guards), gate scripts, the MCP server `plugin/scripts/bw_mcp.py` (15 tools).

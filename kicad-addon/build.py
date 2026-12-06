@@ -141,6 +141,13 @@ def make_zip(src: Path, dest: Path) -> int:
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             data = f.read_bytes()
+            if f.suffix == ".sh":
+                # a Windows checkout can have CR LF line endings; bash on macOS and Linux stops at the first
+                # line ("$'\r': command not found"), so shell scripts always ship with LF
+                data = data.replace(b"\r\n", b"\n")
+                info.external_attr = 0o755 << 16
+                if b"\r" in data:
+                    fail(f"{f.relative_to(src)}: a carriage return is left in a shell script")
             total += len(data)
             z.writestr(info, data)
     return total

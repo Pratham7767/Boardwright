@@ -19,7 +19,43 @@
         {"key": "annular_width", "value": null, "layers": [1, 32], "page": "caps", "note": "not stated as a ring width on the page (via diameter and hole are)"},
         {"key": "silk_line", "value": 0.15, "layers": [1, 32], "page": "caps", "note": "silkscreen line width at least 0.15 mm"},
         {"key": "silk_text_height", "value": 1.0, "layers": [1, 32], "page": "caps", "note": "silkscreen text height 1.0 mm (40 mil)"}
-      ]
+      ],
+      "pricing": {
+        "_about": "USD, read from JLCPCB's public pages on the date given; re-read before trusting them for an order. A size, layer count or quantity not listed here is unverified (cost.py says so). Shipping, tax, coupons not included.",
+        "fab": {
+          "page": "https://cart.jlcpcb.com/quote", "read": "2026-12-03",
+          "note": "Calculated (web) price of the online quote, no Gerber uploaded, its default options: FR-4 TG135, 1.6 mm, green, HASL (with lead), 1 oz outer copper, single PCB, 1 design, slowest build time (no expediting fee). The page also shows a lower 'Desktop Price' for its desktop app ($2 less at these quantities). 1-layer and 6+ layer boards were not read: unverified.",
+          "quotes": [
+          {"layers": 2, "w": 50, "h": 50, "qty": 5, "price": 4.00},
+          {"layers": 2, "w": 50, "h": 50, "qty": 10, "price": 5.00},
+          {"layers": 2, "w": 50, "h": 50, "qty": 100, "price": 27.40},
+          {"layers": 2, "w": 100, "h": 100, "qty": 5, "price": 4.00},
+          {"layers": 2, "w": 100, "h": 100, "qty": 10, "price": 5.00},
+          {"layers": 2, "w": 100, "h": 100, "qty": 100, "price": 85.40},
+          {"layers": 2, "w": 160, "h": 100, "qty": 5, "price": 11.70},
+          {"layers": 2, "w": 160, "h": 100, "qty": 10, "price": 19.40},
+          {"layers": 2, "w": 160, "h": 100, "qty": 100, "price": 131.80},
+          {"layers": 4, "w": 50, "h": 50, "qty": 5, "price": 8.00},
+          {"layers": 4, "w": 50, "h": 50, "qty": 10, "price": 8.00},
+          {"layers": 4, "w": 50, "h": 50, "qty": 100, "price": 53.10},
+          {"layers": 4, "w": 100, "h": 100, "qty": 5, "price": 8.00},
+          {"layers": 4, "w": 100, "h": 100, "qty": 10, "price": 14.00},
+          {"layers": 4, "w": 100, "h": 100, "qty": 100, "price": 137.00},
+          {"layers": 4, "w": 160, "h": 100, "qty": 5, "price": 34.90},
+          {"layers": 4, "w": 160, "h": 100, "qty": 10, "price": 44.80},
+          {"layers": 4, "w": 160, "h": 100, "qty": 100, "price": 205.15}
+          ]
+        },
+        "assembly": {
+          "page": "https://jlcpcb.com/help/article/pcb-assembly-price", "page_updated": "2026-10-22", "read": "2026-12-03",
+          "note": "Fee table of the page. Economic PCBA assembles one side; Standard PCBA is used here for parts on both sides. Not modelled: X-ray inspection (BGA/QFN, $0.082-$1.64 per part), pre-reflow soldering, Standard's handling fee, packing, fixtures, panels of several designs, boards over 650 cm2. Component prices are JLCPCB's own ('per system'), estimated with LCSC list prices.",
+          "economic": {"setup": 8.18, "stencil": 1.53, "smt_joint": 0.0016, "manual_joint": 0.0164, "hand_solder_labor": 3.58,
+                       "feeder_fee": 3.07, "feeder_fee_applies": "extended"},
+          "standard": {"setup": 25.56, "setup_double": 51.12, "stencil": 8.21, "stencil_double": 16.42, "smt_joint": 0.0016,
+                       "manual_joint": 0.0164, "hand_solder_labor": 3.58, "feeder_fee": 1.53, "feeder_fee_applies": "every unique part",
+                       "single_board_minimum": 0.48}
+        }
+      }
     },
     "pcbway": {
       "name": "PCBWay",

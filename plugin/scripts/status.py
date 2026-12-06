@@ -67,6 +67,14 @@ def main():
         return 2
     reports = project / "reports"
     out = [f"project: {project.name}"]
+    try:                                      # the hooks leave a heartbeat; none means they are not running
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import history
+        warn = history.hooks_warning(project)
+        if warn:
+            out.append("WARNING " + clip(warn, 230))
+    except Exception:
+        pass
 
     # gates.json
     gj = reports / "gates.json"

@@ -131,6 +131,7 @@ def project_from_window_title() -> str | None:
     names = set()
     for t in pcb_editor_titles():
         stem = re.split(r"\s+[—–-]\s+PCB Editor\s*$", t)[0].lstrip("*").strip()
+        stem = re.sub(r"\s*\[[^\]]*\]\s*$", "", stem).strip()      # some versions add the file path in [brackets]
         if stem and stem != t:
             names.add(stem)
     dirs = {}
@@ -156,7 +157,8 @@ def project_from_window_title() -> str | None:
 def imports_wx(py: str) -> bool:
     try:
         return subprocess.run([py, "-I", "-c", "import wx"], capture_output=True, timeout=30, cwd=str(HERE),
-                              stdin=subprocess.DEVNULL).returncode == 0
+                              stdin=subprocess.DEVNULL,
+                              creationflags=0x08000000 if os.name == "nt" else 0).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -184,12 +186,47 @@ def gui_python() -> str | None:
     return None
 
 
+def raise_any_chat() -> bool:
+    """With no project known, bring a chat window that is already open to the front (all of them are titled
+    "Boardwright - <folder>"). True when one was found, so no second window and no folder question."""
+    try:
+        if os.name != "nt":
+            wm = shutil.which("wmctrl")
+            return bool(wm) and subprocess.run([wm, "-a", "Boardwright - "], timeout=5).returncode == 0
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, _):
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n and u32.IsWindowVisible(hwnd):
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u32.GetWindowTextW(hwnd, buf, n + 1)
+                if buf.value.startswith("Boardwright - "):
+                    found.append(hwnd)
+            return True
+        u32.EnumWindows(cb, 0)
+        if not found:
+            return False
+        u32.ShowWindow(found[0], 9)          # SW_RESTORE
+        u32.SetForegroundWindow(found[0])
+        return True
+    except Exception as exc:
+        log(f"looking for an open chat window failed: {exc}")
+        return False
+
+
 def main() -> int:
     from bw_core import raise_window, read_lock_pid
     project = project_from_kicad()
     if project and read_lock_pid(project):
         raise_window(project)
         log(f"already open for {project}")
+        return 0
+    if not project and raise_any_chat():
+        log("project unknown; a chat window is already open, raised it")
         return 0
     py = gui_python()
     if not py:
@@ -204,7 +241,9 @@ def main() -> int:
     cmd += ["--project", project] if project else ["--ask-project"]
     kw = {}
     if os.name == "nt":
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED | NEW_GROUP | NO_WINDOW
+        # NEW_GROUP | NO_WINDOW, not DETACHED: a hidden console that every child (the AI CLI, its tools, kicad-cli)
+        # shares; DETACHED overrides NO_WINDOW and each console child then opens a window of its own
+        kw["creationflags"] = 0x00000200 | 0x08000000
     else:
         kw["start_new_session"] = True
     with open(LOG, "a", encoding="utf-8") as err:

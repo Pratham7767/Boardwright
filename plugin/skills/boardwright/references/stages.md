@@ -50,7 +50,7 @@ Order: stackup and rules, placement, review, power routing, signal routing, pour
 
 ## 6 EMC and signal integrity
 - Fill the `emc` section of `boardwright.json` for this board: the switching loops (pads in current order), switch-node copper, noisy-to-quiet distances, protection parts to connector pins, track-to-edge clearance. Choosing what to measure and the limits is your job; say where each limit comes from or mark it as an engineering estimate.
-- List every clock and switcher in `emc.clocks` (frequency and source) and run `python scripts/emc_harmonics.py .`: it shows which harmonics fall in each emission band, which coincide, and the cable ports to probe first. Put that plan in the report.
+- List every clock and switcher in `emc.clocks` (frequency and source; on a board with none, ask the designer and write `"clocks": []`: the step is not done until the list exists) and run `python scripts/emc_harmonics.py .`: it shows which harmonics fall in each emission band, which coincide, and the cable ports to probe first. Put that plan in the report.
 - Run `python scripts/emc_rules.py .` (track over pour gaps, layer changes without a return via, unfiltered cable ports, edge, ground cover). Rate its findings with the others.
 - Optional, for a person with HyperLynx, CST or SIwave: `python scripts/sim_export.py .` writes IPC-2581, ODB++ and STEP to `sim/`.
 - Run `emc_geometry.py`. Rate each finding CRITICAL, HIGH, MEDIUM or LOW. CRITICAL means the board is likely to fail to work or to be unsafe as laid out.

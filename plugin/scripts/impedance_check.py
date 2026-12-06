@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bw_project import SetupError, load_config, md_table, project_files, write_report  # noqa: E402
+from bw_project import SetupError, load_config, md_table, project_files, remove_reports, write_report  # noqa: E402
 
 ZFREE = 376.730313
 KICAD_DEFAULT = {"h_mm": 1.51, "er": 4.5, "t_mm": 0.035,
@@ -110,6 +110,7 @@ def board_is_fast(project, cfg) -> bool:
 
 def main(argv: list) -> int:
     project = Path(argv[0]).resolve() if argv else Path.cwd()
+    remove_reports(project, "impedance")         # a setup error must not leave an old pass
     try:
         f = project_files(project)
         cfg = load_config(project)

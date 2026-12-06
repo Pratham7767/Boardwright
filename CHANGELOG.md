@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.10.0 (2026-12-06)
+**New**
+- **PCB style check** (`plugin/scripts/pcb_style.py`, MCP `check` kind `style`): odd-angle tracks, corners under 90 degrees, stair-stepped zigzags and short dead-end stubs, with a picture (`reports/pcb-style.svg`) that circles each finding. Warnings, not a gate (`--strict` exits 1). Idea from tscircuit's `pcb-style` check.
+- **Studio live preview**: the schematic and PCB views refresh by themselves about 1.5 s after KiCad saves (autosave and backup files ignored, never during a job), with an "updated" note and a Live preview switch.
+- **llms.txt and llms-full.txt** (`tools/make_llms_txt.py`): every doc, skill and MCP tool in one file for any AI tool; `check_all` fails when they are stale.
+- Chat answers show **bold** text as bold instead of `**stars**`; the "tools that did not start" warning lists only Boardwright's own servers, not your other claude.ai connectors.
+
+**Routing**
+- Grid router (`bw_router.py`): a 400 k state cap (was 1.5 M, up to ~1 GB), a time limit for the route step (`"seconds"`, default 240), and an honest "gave up, not proof that no path exists" message; vias stay out of via-only keep-outs and off the net's own SMD pads unless `engine.via_in_pad` is true.
+- Routing plan: the board is found through the project file (folders like `[rev A]` work, stray backup boards are ignored); a corridor whose track width or impedance changes goes back to "proposed".
+- High-speed rules: pair names follow KiCad's own rule (`_P0/_N0` pairs, `_DP/_DM` does not, and the rules file says what that leaves unchecked); a net name with a quote gets no broken rule.
+
+**Engine installer** (`setup_engine.ps1` / `.sh`)
+- Checks uv and the tools it needs before downloading ~150 MB; exit 3 means "no prebuilt engine for this computer" (Linux ARM, Windows ARM) and the installers say so instead of "run it again".
+- A new pinned version or an interrupted unpack is unpacked again (`.pin` files); downloads retry; the router must load (smoke test) before `engine.json` is written; no `python3` needed on Linux/macOS; the native Freerouting probe has a time limit.
+
+**Fixes from the 2026-12 code review** (CRITICAL, HIGH and MEDIUM findings; `docs/dev/review-2026-12.md`)
+- Gates fail when they should: `passed` needs every gate, net class sizes fail unless accepted, custom rules that ignore a check or lower clearance fail, new "KiCad unsaved edits" row, separate plated and non-plated drill files, recursive sheets checked.
+- Safety: edit lock heartbeat with process id and host, MCP requests can be cancelled, restore is atomic under the lock, the AI cannot read the Boardwright keys folder.
+- Chat window and Studio: docking by exact board name, the editor gets its size back on undock, keyboard access to every button, consent before Build/Pull/Push, many smaller fixes.
+- Suppliers: one DigiKey call per part with retries, throttled answers never cached, unknown basic/extended parts mark the estimate incomplete.
+
+Earlier unreleased work, now in 0.10.0:
+The KiCad chat now carries the configured Windows sandbox implementation into Codex write sessions. Boardwright tools stay scoped to the open project. Named Codex skills request a suitable available model and reasoning effort, including follow-up messages during review. Studio checks the plan, design timestamps and fabrication files before showing order readiness. DigiKey setup verifies catalog access, and the parts check also reads the pre-release BOM.
+
+**Boardwright Studio** (the chat window's Studio button)
+- One window next to KiCad with the whole board: readiness ("N of M checks passing", to fix, not run), stage chips, the AI's working time with Finish it for me and Auto-route, history steps with a picture of the board at each, every datasheet page the reports cite (opens the PDF at that page), and next steps.
+- Schematic and PCB pictures that repaint when the files are saved; 3D pictures and a turnable model. A banner when the schematic changed on disk while KiCad has it open, with Reload in KiCad.
+- Mech: a printable case made with build123d (asks before its one-time download): base, lid, button caps, wall openings that line up with connectors, lid holes over buttons, LEDs and displays, standoffs at mounting holes or a ledge with hold-down posts, and interference findings with Fix with AI. Heights come from 3D models; parts without one get an assumed height, listed as a finding.
+- Code: firmware files, `firmware/include/pins.h` from the schematic's nets, Ask AI, and Build / Upload with PlatformIO, arduino-cli or ESP-IDF when installed.
+- Share: a zip with the project, reports, release files and a self-contained snapshot page; git pull and push in a terminal for working together. Download: release and case files, with the reasons a board is not ready to order.
+- The page loads nothing from the network: only its own files and PDFs inside the project (`kicad-addon/tests/test_studio_page.py`).
+- New scripts: `plugin/scripts/studio.py`, `plugin/scripts/enclosure.py`; tests in `plugin/tests/test_studio.py`.
+
 ## 0.9.0 (2026-12-01)
 **Claude or ChatGPT**
 - The KiCad chat window runs Claude (Claude Code) or ChatGPT (OpenAI's Codex CLI, with your ChatGPT plan or API key): menu → AI. With ChatGPT the Ask and Plan modes are read-only (Codex cannot ask before each change): its sandbox is read-only and Boardwright's MCP server refuses board changes (`BOARDWRIGHT_MCP_READONLY`).

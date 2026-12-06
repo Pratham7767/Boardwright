@@ -1,0 +1,44 @@
+{
+ "code": 200,
+ "msg": null,
+ "result": {
+  "productCode": "C69216",
+  "productModel": "STM32F042K6T6",
+  "brandNameEn": "ST",
+  "productNameEn": "ARM-based 32-bit MCU, up to 32 KB Flash, crystal-less USB FS 2.0, CAN, 9 timers, ADC & comm. interfaces, 2.0 - 3.6 V",
+  "productDescEn": null,
+  "stockNumber": 0,
+  "minBuyNumber": 1,
+  "smtLabel": "EXPAND",
+  "productCycle": "normal",
+  "isNotOverstock": false,
+  "pdfUrl": "https://datasheet.lcsc.com/datasheet/pdf/b700980ea5be40b58a63bcb79793ce70.pdf?productCode=C69216",
+  "productPriceList": [
+   {
+    "ladder": 1,
+    "usdPrice": 6.0005
+   },
+   {
+    "ladder": 10,
+    "usdPrice": 5.1856
+   },
+   {
+    "ladder": 30,
+    "usdPrice": 4.702
+   },
+   {
+    "ladder": 250,
+    "usdPrice": 4.0743
+   },
+   {
+    "ladder": 500,
+    "usdPrice": 3.8491
+   },
+   {
+    "ladder": 1000,
+    "usdPrice": 3.7464
+   }
+  ]
+ },
+ "_recorded": "2026-12-03, trimmed to the fields lcsc.py reads"
+}

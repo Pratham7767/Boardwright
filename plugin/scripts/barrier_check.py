@@ -3,19 +3,22 @@
 Run with KiCad's bundled Python:
     <kicad>/bin/python.exe -I barrier_check.py <project_dir>
 
-Reads <project_dir>/boardwright.json ("barrier" section), the single *.kicad_pcb and the single
-*.kicad_pro in project_dir. The board is loaded and its zones are refilled IN MEMORY only; nothing is saved.
+Reads <project_dir>/boardwright.json ("barrier" section, else every barrier in "safety.barriers"), the single
+*.kicad_pcb and the single *.kicad_pro in project_dir. The board is loaded and its zones are refilled IN MEMORY
+only; nothing is saved.
 
-Hazard side = copper (pads, tracks, vias, zone fill) whose net is in one of barrier.hazard_netclasses.
-Safe side   = all other copper, including copper with no net (unconnected pads, copper mounting holes).
+Each barrier is measured on its own, against its own distance:
+Hazard side = copper (pads, tracks, vias, zone fill) whose net is in one of the barrier's hazardous classes.
+Safe side   = the classes of the domains named in the barrier's "and" list; with none (or the rest domain):
+              all other copper, including copper with no net (unconnected pads, copper mounting holes).
 Measures the minimum 2-D copper-to-copper distance between the sides on any layer.
 NOT modelled: creepage across a board edge or through slots, creepage over the surface of a
 2-layer board between layers, and components' own body clearances.
 
-Exit 0: minimum >= min_mm.  1: minimum below min_mm.  2: setup problem (config, ambiguous files, empty class).
+Exit 0: every barrier's minimum >= its distance.  1: one is below.  2: setup problem (config, ambiguous files,
+empty class).
 """
 import fnmatch
-import glob
 import heapq
 import json
 import math
@@ -42,12 +45,19 @@ def die(msg):
 if len(sys.argv) != 2:
     die("usage: barrier_check.py <project_dir>")
 PROJ = os.path.abspath(sys.argv[1])
+for _ext in (".json", ".md"):        # a setup error below must not leave the previous run's pass
+    try:
+        os.remove(os.path.join(PROJ, "reports", "barrier" + _ext))
+    except OSError:
+        pass
 if not os.path.isdir(PROJ):
     die("not a directory: " + PROJ)
 
 
 def single(ext):
-    f = glob.glob(os.path.join(glob.escape(PROJ), "*" + ext))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from bw_project import kicad_files  # ignores KiCad's _autosave-* and backup files
+    f = [str(p) for p in kicad_files(PROJ, ext)]
     if len(f) != 1:
         die(f"expected exactly one *{ext} in {PROJ}, found {len(f)}")
     return f[0]
@@ -58,34 +68,47 @@ CFG_PATH = os.path.join(PROJ, "boardwright.json")
 if not os.path.isfile(CFG_PATH):
     die("missing " + CFG_PATH)
 try:
-    CFG = json.load(open(CFG_PATH, encoding="utf-8"))
+    CFG = json.load(open(CFG_PATH, encoding="utf-8-sig"))
 except ValueError as e:
     die(f"cannot parse {CFG_PATH}: {e}")
 BC = CFG.get("barrier")
+# One entry per barrier: hazard classes, safe classes (None: all other copper, incl. copper with no net), distance.
+BARRIERS = []
 if not isinstance(BC, dict) and isinstance(CFG.get("safety"), dict) and CFG["safety"].get("barriers"):
-    # No hand-written 'barrier' section: take the hazardous classes and the distance from the 'safety'
-    # section, exactly as creepage_rules.py computes them, so the two checks measure the same barrier.
+    # No hand-written 'barrier' section: take each barrier's classes and distance from the 'safety' section,
+    # exactly as creepage_rules.py computes them, so the two checks measure the same barriers. Each barrier is
+    # measured against its own distance (a 6.4 mm reinforced barrier must not pass at a 2 mm functional one's).
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     try:
         from creepage_rules import plan_barriers
         _plans = plan_barriers(CFG["safety"])
     except Exception as e:          # SetupError / ValueError from the safety section
         die(f"cannot derive the barrier from the safety section: {e}")
-    BC = {"hazard_netclasses": sorted({c for p in _plans for c in p["hot_classes"]}),
-          "min_mm": min(p["rule_mm"] for p in _plans), "top": 10, "include_zone_fill": True}
     # rule_mm (the larger of creepage and clearance): this check measures the same-layer distance, which on a
     # surface layer is the creepage path
-    if len({p["rule_mm"] for p in _plans}) > 1:
-        print(f"Note: {len(_plans)} barriers with different distances; this run uses the smallest, {BC['min_mm']} mm.")
-    print(f"Barrier taken from the safety section: classes {BC['hazard_netclasses']}, {BC['min_mm']} mm")
-if not isinstance(BC, dict):
+    for p in _plans:
+        BARRIERS.append({"name": p["name"], "source": "safety", "haz": list(p["hot_classes"]),
+                         "safe": None if p.get("to_rest", True) else list(p.get("other_classes") or []),
+                         "min_mm": float(p["rule_mm"])})
+        print(f"Barrier '{p['name']}' taken from the safety section: classes {p['hot_classes']}, {p['rule_mm']} mm")
+    BC = {"top": 10, "include_zone_fill": True}
+elif isinstance(BC, dict):
+    if not BC.get("hazard_netclasses") or not isinstance(BC.get("hazard_netclasses"), list):
+        die("barrier.hazard_netclasses must be a non-empty list")
+    if "min_mm" not in BC:
+        die("barrier.min_mm missing")
+    BARRIERS.append({"name": BC.get("name") or "barrier", "source": "barrier", "haz": list(BC["hazard_netclasses"]),
+                     "safe": None,
+                     "min_mm": float(BC["min_mm"])})
+else:
     die("no 'barrier' section (or 'safety.barriers') in boardwright.json")
-HAZ = BC.get("hazard_netclasses")
-if not HAZ or not isinstance(HAZ, list):
-    die("barrier.hazard_netclasses must be a non-empty list")
-if "min_mm" not in BC:
-    die("barrier.min_mm missing")
-MIN_MM = float(BC["min_mm"])
+for _b in BARRIERS:
+    if not _b["haz"]:
+        die(f"barrier '{_b['name']}': no hazardous net classes")
+    if _b["safe"] is not None and not _b["safe"]:
+        die(f"barrier '{_b['name']}': the domains on its other side have no net classes")
+HAZ = sorted({c for b in BARRIERS for c in b["haz"]})
+MIN_MM = max(b["min_mm"] for b in BARRIERS)       # the summary line; each barrier is judged on its own
 TOP = int(BC.get("top", 10))
 if not BC.get("include_zone_fill", True):
     die("barrier.include_zone_fill=false is not supported: it would downgrade the check")
@@ -100,9 +123,10 @@ exp = CFG.get("expect_netclass_patterns")
 if exp is not None and exp != len(PATTERNS):
     die(f"expect_netclass_patterns={exp} but the project has {len(PATTERNS)}")
 known = {c.get("name") for c in NS.get("classes", [])}
-for c in HAZ:
+SAFE_LISTED = sorted({c for b in BARRIERS for c in (b["safe"] or [])})
+for c in HAZ + SAFE_LISTED:
     if known and c not in known:
-        die(f"hazard netclass '{c}' is not defined in {os.path.basename(PRO)}")
+        die(f"{'hazard' if c in HAZ else 'safe-side'} netclass '{c}' is not defined in {os.path.basename(PRO)}")
 
 if __name__ == "__main__":
     sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
@@ -111,7 +135,8 @@ if __name__ == "__main__":
 import pcbnew  # noqa: E402  (only available in KiCad's Python)
 
 B = pcbnew.LoadBoard(PCB)
-pcbnew.ZONE_FILLER(B).Fill(B.Zones())     # in memory only; never saved
+if pcbnew.ZONE_FILLER(B).Fill(B.Zones()) is False:     # in memory only; never saved
+    die("the zone refill failed: copper is missing in memory, so the distances would be too optimistic")
 
 
 def netclass(net):
@@ -135,29 +160,30 @@ def has_net(name):
 
 # every hazard class must resolve to at least one net on the board (an empty hazard side would pass falsely)
 board_nets = [str(n) for n in B.GetNetsByName().keys() if str(n)]
-for c in HAZ:
+for c in HAZ + SAFE_LISTED:
     if not [n for n in board_nets if netclass(n) == c]:
-        die(f"hazard netclass '{c}' matches zero nets on the board; the hazard side would be incomplete")
-HAZ_SET = set(HAZ)
+        die(f"{'hazard' if c in HAZ else 'safe-side'} netclass '{c}' matches zero nets on the board; "
+            "that side of the barrier would be incomplete")
 
 
-def is_hazard(net):
-    return has_net(net) and netclass(net) in HAZ_SET
+def class_of(net):
+    """Net class of a copper item's net; None for copper with no net (always on the safe side)."""
+    return netclass(net) if has_net(net) else None
 
 
 COPPER = [L for L in B.GetEnabledLayers().CuStack()]
-items = []   # dict: side, layer, shape, label, group, kind, x, y, bb, zone
+items = []   # dict: cls, layer, shape, label, group, kind, x, y, bb, zone
 
 
 def add(side, L, shape, label, group, kind, x, y):
-    items.append({"side": side, "layer": L, "shape": shape, "label": label, "group": group, "kind": kind,
+    items.append({"cls": side, "layer": L, "shape": shape, "label": label, "group": group, "kind": kind,
                   "x": x, "y": y, "bb": shape.BBox(), "zone": kind == "zone"})
 
 
 for fp in B.GetFootprints():
     for p in fp.Pads():
         net = p.GetNetname()
-        side = "H" if is_hazard(net) else "S"
+        side = class_of(net)
         q = p.GetPosition()
         ref = f"{fp.GetReference()}.{p.GetNumber()}" if p.GetNumber() else f"{fp.GetReference()}.(pad)"
         lab = f"{ref} [{net if has_net(net) else 'no net'}]"
@@ -166,7 +192,7 @@ for fp in B.GetFootprints():
                 add(side, L, p.GetEffectiveShape(L), lab, "pad " + ref, "pad", q.x / MM, q.y / MM)
 for t in B.GetTracks():
     net = t.GetNetname()
-    side = "H" if is_hazard(net) else "S"
+    side = class_of(net)
     isvia = t.GetClass() == "PCB_VIA"
     for L in COPPER:
         if t.IsOnLayer(L):
@@ -184,7 +210,7 @@ for z in B.Zones():
     if z.GetIsRuleArea():
         continue
     net = z.GetNetname()
-    side = "H" if is_hazard(net) else "S"
+    side = class_of(net)
     for L in COPPER:
         if not z.IsOnLayer(L):
             continue
@@ -196,12 +222,8 @@ for z in B.Zones():
             f"zone {net} {B.GetLayerName(L)}", "zone",
             (bb.GetLeft() + bb.GetRight()) / 2 / MM, (bb.GetTop() + bb.GetBottom()) / 2 / MM)
 
-H = [i for i in items if i["side"] == "H"]
-S = [i for i in items if i["side"] == "S"]
-if not H:
-    die("hazard side has no copper items")
-if not S:
-    die("safe side has no copper items")
+if not items:
+    die("the board has no copper items")
 
 
 class Top:
@@ -222,38 +244,41 @@ class Top:
         return sorted(self.d.values(), key=lambda v: v[0])[: self.n]
 
 
-ALL, NZ = Top(TOP), Top(TOP)
-for a in H:
-    ba = a["bb"]
-    for b in S:
-        if a["layer"] != b["layer"]:
-            continue
-        bb = b["bb"]
-        dx = max(ba.GetLeft() - bb.GetRight(), bb.GetLeft() - ba.GetRight(), 0)
-        dy = max(ba.GetTop() - bb.GetBottom(), bb.GetTop() - ba.GetBottom(), 0)
-        lb = math.hypot(dx, dy) / MM
-        zone_pair = a["zone"] or b["zone"]
-        cut = ALL.cut if zone_pair else max(ALL.cut, NZ.cut)
-        if lb >= cut:
-            continue
-        sa, sb = a["shape"], b["shape"]
-        if sa.Collide(sb, 0):
-            d = 0.0
-        else:
-            lo, hi = 0, int(min(cut, HI_MM) * MM) + 1
-            if not sa.Collide(sb, hi):
+def measure(H, S):
+    """(ALL, NZ): the closest hazard/safe pairs with and without zone fill."""
+    ALL, NZ = Top(TOP), Top(TOP)
+    for a in H:
+        ba = a["bb"]
+        for b in S:
+            if a["layer"] != b["layer"]:
                 continue
-            while hi - lo > 100:           # 0.1 um resolution
-                m = (lo + hi) // 2
-                if sa.Collide(sb, m):
-                    hi = m
-                else:
-                    lo = m
-            d = lo / MM            # lower bound: never report more distance than there is
-        key = (a["group"], b["group"])
-        ALL.update(key, d, (a, b))
-        if not zone_pair:
-            NZ.update(key, d, (a, b))
+            bb = b["bb"]
+            dx = max(ba.GetLeft() - bb.GetRight(), bb.GetLeft() - ba.GetRight(), 0)
+            dy = max(ba.GetTop() - bb.GetBottom(), bb.GetTop() - ba.GetBottom(), 0)
+            lb = math.hypot(dx, dy) / MM
+            zone_pair = a["zone"] or b["zone"]
+            cut = ALL.cut if zone_pair else max(ALL.cut, NZ.cut)
+            if lb >= cut:
+                continue
+            sa, sb = a["shape"], b["shape"]
+            if sa.Collide(sb, 0):
+                d = 0.0
+            else:
+                lo, hi = 0, int(min(cut, HI_MM) * MM) + 1
+                if not sa.Collide(sb, hi):
+                    continue
+                while hi - lo > 100:           # 0.1 um resolution
+                    m = (lo + hi) // 2
+                    if sa.Collide(sb, m):
+                        hi = m
+                    else:
+                        lo = m
+                d = lo / MM            # lower bound: never report more distance than there is
+            key = (a["group"], b["group"])
+            ALL.update(key, d, (a, b))
+            if not zone_pair:
+                NZ.update(key, d, (a, b))
+    return ALL, NZ
 
 
 def fmt(v):
@@ -265,16 +290,6 @@ def fmt(v):
             "safe_xy_mm": [round(b["x"], 2), round(b["y"], 2)]}
 
 
-R_ALL = [fmt(v) for v in ALL.ranked()]
-R_NZ = [fmt(v) for v in NZ.ranked()]
-if not R_ALL:
-    die(f"no hazard/safe pair found within {HI_MM:.0f} mm: check the config (nothing to measure)")
-MIN_ALL = R_ALL[0]["distance_mm"]
-MIN_NZ = R_NZ[0]["distance_mm"] if R_NZ else None
-TOL_MM = 0.001        # measurement resolution (1 um); zone fills sit exactly on the DRC limit
-PASS = MIN_ALL >= MIN_MM - TOL_MM
-
-
 def table(title, rows):
     print(f"\n{title}")
     print(f"{'mm':>7}  {'layer':<5} hazard side item (x,y)  <->  safe side item (x,y)")
@@ -284,22 +299,58 @@ def table(title, rows):
         print(f"{r['distance_mm']:7.2f}  {r['layer']:<5} {ha}  <->  {sa}")
 
 
+TOL_MM = 0.001        # measurement resolution (1 um); zone fills sit exactly on the DRC limit
 print(f"Isolation barrier check: {os.path.basename(PCB)}")
-print(f"Hazard netclasses: {', '.join(HAZ)}   required minimum: {MIN_MM} mm   hazard items {len(H)}, safe items {len(S)}")
 print("Note: 2-D copper-to-copper distance on any layer; creepage across a board edge or slot is NOT modelled.")
 print("Note: zone fills refilled in memory; zone positions are the fill bounding-box centre.")
-table(f"Closest {TOP} pairs (all copper, incl. zone fill)", R_ALL)
-table(f"Closest {TOP} pairs excluding zone fill", R_NZ)
-print(f"\nMinimum (all copper): {MIN_ALL:.2f} mm; excluding zone fill: " +
-      (f"{MIN_NZ:.2f} mm" if MIN_NZ is not None else "n/a"))
-print(f"RESULT: {'PASS' if PASS else 'FAIL'} (minimum {MIN_ALL:.2f} mm {'>=' if PASS else '<'} {MIN_MM} mm)")
+RESULTS = []
+for bar in BARRIERS:
+    haz = set(bar["haz"])
+    H = [i for i in items if i["cls"] in haz]
+    if bar["safe"] is None:          # hazard side against all other copper, incl. copper with no net
+        S = [i for i in items if i["cls"] not in haz]
+    else:
+        safe = set(bar["safe"])
+        S = [i for i in items if i["cls"] in safe]
+    if not H:
+        die(f"barrier '{bar['name']}': hazard side has no copper items")
+    if not S:
+        die(f"barrier '{bar['name']}': safe side has no copper items")
+    ALL, NZ = measure(H, S)
+    R_ALL = [fmt(v) for v in ALL.ranked()]
+    R_NZ = [fmt(v) for v in NZ.ranked()]
+    if not R_ALL and bar["safe"] is None:
+        die(f"barrier '{bar['name']}': no hazard/safe pair found within {HI_MM:.0f} mm: check the config "
+            "(nothing to measure)")
+    # two named domains more than HI_MM apart: no pair within the search radius, so the gap is at least that
+    MIN_ALL = R_ALL[0]["distance_mm"] if R_ALL else None
+    MIN_NZ = R_NZ[0]["distance_mm"] if R_NZ else None
+    ok = (MIN_ALL >= bar["min_mm"] - TOL_MM) if MIN_ALL is not None else bar["min_mm"] <= HI_MM
+    print(f"\nBarrier '{bar['name']}': hazard classes {', '.join(sorted(haz))}; safe side "
+          f"{'all other copper' if bar['safe'] is None else ', '.join(bar['safe'])}; required minimum "
+          f"{bar['min_mm']} mm; hazard items {len(H)}, safe items {len(S)}")
+    table(f"Closest {TOP} pairs (all copper, incl. zone fill)", R_ALL)
+    table(f"Closest {TOP} pairs excluding zone fill", R_NZ)
+    shown = f"{MIN_ALL:.2f} mm" if MIN_ALL is not None else f"more than {HI_MM:.0f} mm"
+    print(f"Minimum (all copper): {shown}; excluding zone fill: " +
+          (f"{MIN_NZ:.2f} mm" if MIN_NZ is not None else "n/a"))
+    print(f"Barrier '{bar['name']}': {'PASS' if ok else 'FAIL'} (minimum {shown} "
+          f"{'>=' if ok else '<'} {bar['min_mm']} mm)")
+    RESULTS.append({"name": bar["name"], "source": bar["source"], "hazard_netclasses": sorted(haz),
+                    "safe_netclasses": bar["safe"], "min_mm": bar["min_mm"],
+                    "minimum_all_mm": MIN_ALL, "minimum_excluding_zone_fill_mm": MIN_NZ, "pass": ok,
+                    "hazard_items": len(H), "safe_items": len(S),
+                    "closest_all": R_ALL, "closest_excluding_zone_fill": R_NZ})
 
+PASS = all(r["pass"] for r in RESULTS)
+print(f"\nRESULT: {'PASS' if PASS else 'FAIL'} ({sum(r['pass'] for r in RESULTS)} of {len(RESULTS)} barrier(s) "
+      "meet their own distance)")
+measured = [r["minimum_all_mm"] for r in RESULTS if r["minimum_all_mm"] is not None]
 os.makedirs(os.path.join(PROJ, "reports"), exist_ok=True)
 with open(os.path.join(PROJ, "reports", "barrier.json"), "w", encoding="utf-8") as f:
     json.dump({"board": os.path.basename(PCB), "hazard_netclasses": HAZ, "min_mm": MIN_MM,
-               "minimum_all_mm": MIN_ALL, "minimum_excluding_zone_fill_mm": MIN_NZ, "pass": PASS,
-               "hazard_items": len(H), "safe_items": len(S),
-               "closest_all": R_ALL, "closest_excluding_zone_fill": R_NZ,
+               "minimum_all_mm": min(measured) if measured else None, "pass": PASS,
+               "barriers": RESULTS,
                "not_modelled": "creepage across a board edge or slot; surface creepage between layers"},
               f, indent=1)
 sys.exit(0 if PASS else 1)
