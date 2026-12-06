@@ -12,7 +12,7 @@ You are already in the project folder: do not `cd`.
 The designer typed `/boardwright:pcb-plan $ARGUMENTS`. The plugin's prompt hook has already recorded what they decided (look for its note: "Routing plan mode turned ..." or "Routing plan: approved ..."). You never approve, reject or switch the mode yourself, and you do not edit the plan file.
 
 - **on / off**: confirm the mode in one line. When it is on and the board has no plan yet, propose one now (see below) and stop for the designer.
-- **approve / reject**: run `python scripts/routing_plan.py . show` and say what is approved, rejected and still proposed. Then route only the approved corridors: `python scripts/bw_edit.py . '{"route": [...]}'` for ordinary nets (it keeps them inside their corridor), by hand for power, switch nodes, feedback and fast nets. Finish with `python scripts/routing_plan.py . verify`. For a rejected corridor, ask what the designer wants instead and propose again.
+- **approve / reject**: run `python scripts/routing_plan.py . show` and say what is approved, rejected and still proposed. Then route only the approved corridors: the `edit` tool with `{"route": [...]}` for ordinary nets (without the MCP server: write the ops to `ops.json` and run `python scripts/bw_edit.py . @ops.json`; never put JSON on the command line, Windows PowerShell strips its quotes) (it keeps them inside their corridor), by hand for power, switch nodes, feedback and fast nets. Finish with `python scripts/routing_plan.py . verify`. For a rejected corridor, ask what the designer wants instead and propose again.
 - **nothing**: run `python scripts/routing_plan.py . show` and explain the plan in plain words.
 
 How to propose a plan (mode on):

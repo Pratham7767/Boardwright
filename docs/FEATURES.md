@@ -21,6 +21,7 @@ The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` read
 - **Status** (`status.py`): up to 25 lines on where the project stands, shown at every session start (`session_start.py`).
 - **New project** (`init_project.py`): PROJECT.md, CLAUDE.md, AGENTS.md (for Codex, OpenCode and similar), boardwright.json and the gate scripts; never overwrites a file.
 - **Modes and entry points** (skill text): Guided or Express; start from an idea, from an existing schematic, or review only.
+- **llms.txt** (`tools/make_llms_txt.py`): `llms.txt` (index) and `llms-full.txt` (README, features, install guide, skills and MCP tools packed in one file) for any AI tool; `--check` fails when they are out of date.
 
 ## 2. Checks
 
@@ -29,6 +30,7 @@ The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` read
 - **Net class sizes** (`engine_kicad.py:cmd_audit`): copper narrower than its class, or a via in a pad.
 - **Fab files up to date** (`run_gates.py:fab_up_to_date`).
 - **Schematic checks S1-S9** (`sch_check.py`): fields, datasheets on disk, pins against pads, single-pin nets, power sources, decoupling, references, shorted parts, near-duplicate net names.
+- **PCB style** (`pcb_style.py`, MCP `check` kind `style`): odd-angle tracks, corners under 90 degrees, stair-stepping, short stubs; `reports/pcb-style.svg` circles each one. Warnings only (`--strict` exits 1).
 - **Block checks B0-B7** (`block_check.py`): decoupling distance, protection near connectors, crystal load, I2C pull-ups, track width against current, BOM against placement, paste layers.
 - **Safety** (`safety_class.py`, `mains_check.py`, `barrier_check.py`, `creepage_rules.py`, `spacing.py`): energy classes per IEC 62368-1, seven mains topology rules, isolation distance, required creepage and clearance written as KiCad rules (IEC 60664-1).
 - **High speed** (`hs_rules.py`, `impedance_check.py`): pair skew, length, vias, ground vias at layer changes; impedance per net class.
@@ -42,7 +44,7 @@ The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` read
 ## 3. Board edits and safety
 
 - **One-call edits** (`bw_edit.py`): find, move, set, add track or via, delete, net class, rule, refill, place, route; the reply is the DRC difference; a failed step saves nothing.
-- **Placement** (`bw_edit.py:op_place`) and a **simple grid router** (`bw_router.py`).
+- **Placement** (`bw_edit.py:op_place`) and a **simple grid router** (`bw_router.py`): 400 k search states, a time limit (`"seconds"`, default 240) and an honest "gave up" message; vias kept out of via keep-outs and the net's own SMD pads unless `engine.via_in_pad`.
 - **Refusals** (`bw_edit.py`): mains and hazardous nets, nets without a stated voltage, high-speed pairs and fast interfaces (USB, HDMI, Ethernet, PCIe, LVDS, MIPI, DDR) are not routed automatically.
 - **One editor at a time** (`history.py` lock, taken by the hooks and the MCP server).
 - **History and undo** (`history.py`): every edit is a step on a hidden git ref; restore is the user's (`/boardwright:pcb-undo`).
@@ -65,7 +67,7 @@ The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` read
 
 ## 5. MCP server
 
-`boardwright-mcp` (or `plugin/scripts/bw_mcp.py`): standard library only, 15 tools: **status, check, find, edit, place, route, history, plan, fab, lifecycle, diagnostics, engine, setup, digest, export**. Write tools take the edit lock and save a history step. Answers are short text, failures only.
+`boardwright-mcp` (or `plugin/scripts/bw_mcp.py`): standard library only, 17 tools: **status, check, find, edit, place, route, history, plan, fab, lifecycle, diagnostics, engine, setup, digest, export, guide, read**. Write tools take the edit lock and save a history step. Answers are short text, failures only.
 
 ## 6. Slash commands and helpers
 
@@ -78,6 +80,8 @@ The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` read
 - Permission cards (Allow, Always allow, Deny), mode and model menus, stage chips, suggestions, day and night themes.
 - Loads KiCad's editing tools only when needed (35-40 % fewer tokens on the example board, `tools/bench/mcp_savings.py`).
 - Setup checks with install buttons for the plugin, helpers and routing engine; sign-in is Claude Code's own.
+- **Studio live preview** (`bw_studio.py`): schematic and PCB views refresh about 1.5 s after KiCad saves (autosave and backup files ignored, not during a job); a Live preview switch, remembered.
+- Chat answers render **bold**; the failed-tools warning names only Boardwright's servers.
 - Feedback button: text and a redacted report to the clipboard, a GitHub issue page opened; nothing posted by the add-on.
 
 - **Claude or ChatGPT** (`bw_core.py:CodexSession`, `codex_argv`): the chat runs Claude Code or OpenAI's Codex CLI; with Codex the Ask and Plan modes are read-only (sandbox, and `BOARDWRIGHT_MCP_READONLY` makes the MCP server refuse board changes).

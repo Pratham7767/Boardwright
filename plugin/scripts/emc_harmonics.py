@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bw_project import SetupError, load_config, md_table, project_files, write_report  # noqa: E402
+from bw_project import SetupError, load_config, md_table, project_files, remove_reports, write_report  # noqa: E402
 
 # Limits, with sources. FCC: 47 CFR 15.109(a) and 15.107(a), eCFR (primary). CISPR 32: Class B values
 # via TI application note summaries (secondary; read the standard before relying on them).
@@ -119,9 +119,13 @@ def plan(clocks: list) -> dict:
 
 def main(argv: list) -> int:
     project = Path(argv[0]).resolve() if argv else Path.cwd()
+    remove_reports(project, "emc-harmonics")     # a setup error must not leave an old pass
     try:
         f = project_files(project)
-        clocks = (load_config(project).get("emc") or {}).get("clocks") or []
+        emc_cfg = load_config(project).get("emc") or {}
+        # an empty list is the designer's statement "no clock sources on this board"; no key means not done yet
+        declared = isinstance(emc_cfg, dict) and isinstance(emc_cfg.get("clocks"), list)
+        clocks = (emc_cfg.get("clocks") if declared else None) or []
         for c in clocks:
             if not c.get("name") or not c.get("f_hz"):
                 raise SetupError("every emc.clocks entry needs a name and f_hz")
@@ -139,8 +143,10 @@ def main(argv: list) -> int:
     ports = board_ports(f["pcb"])
     md = ["# EMC harmonic plan (emc_harmonics.py)", ""]
     if not clocks:
-        md += ["No emc.clocks in boardwright.json: list every crystal, oscillator, PLL output and switching "
-               "regulator with its frequency and source, then rerun."]
+        md += ["emc.clocks in boardwright.json is an empty list: the designer has declared that this board has no "
+               "clock or switching sources." if declared else
+               "No emc.clocks in boardwright.json: list every crystal, oscillator, PLL output and switching "
+               "regulator with its frequency and source, then rerun. (A board with none: \"clocks\": [].)"]
         p = {"radiated": [], "conducted": [], "coincidences": [], "notes": []}
     else:
         p = plan(clocks)
@@ -165,7 +171,10 @@ def main(argv: list) -> int:
            f"Limits: {SOURCES['fcc']}; {SOURCES['cispr']}.",
            "This is a measurement plan, not an emission prediction: levels depend on the layout, cables and "
            "enclosure, and are known only from a measurement."]
-    write_report(project, "emc-harmonics", {"clocks": clocks, "ports": ports, **p, "sources": SOURCES}, md)
+    # "pass" here means the plan is complete (the sources are declared), not that the board meets a limit: this is
+    # a measurement plan, and the planner's step completes only on a complete one
+    write_report(project, "emc-harmonics", {"pass": declared, "clocks_declared": declared, "clocks": clocks,
+                                            "ports": ports, **p, "sources": SOURCES}, md)
     if "--verbose" in argv or not clocks:
         print("\n".join(md))
         return 0

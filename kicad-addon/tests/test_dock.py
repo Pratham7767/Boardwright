@@ -60,7 +60,7 @@ def run():
     e, c = rect_of(eh), rect_of(ch)
     check("follows when the editor moves", abs(c[0] - e[2]) <= 2 and abs(c[1] - e[1]) <= 2, f"{e} {c}")
     d.detach()
-    check("detach gives the editor its size back", rect_of(eh) == before or abs(rect_of(eh)[2] - before[2]) <= 2,
+    check("detach gives the editor its size back where the user moved it", abs((rect_of(eh)[2] - rect_of(eh)[0]) - (before[2] - before[0])) <= 2 and rect_of(eh)[:2] == (150, 140),
           f"{before} {rect_of(eh)}")
     check("detach releases ownership", bw_dock.u32.GetWindowLongPtrW(ch, bw_dock.GWLP_HWNDPARENT) == 0)
     # an editor (not maximised) that reaches the screen's right edge is made narrower, then gets its size back

@@ -37,9 +37,30 @@ def which_outside_cwd(name):
     return hit
 
 
+def is_side_file(name: str) -> bool:
+    """KiCad's own side files, never a project's design files: autosave copies (_autosave-x.kicad_pcb),
+    lock files (~x.kicad_pcb.lck), and backups (x.kicad_pcb-bak, x.kicad_pcb.bak)."""
+    n = name.lower()
+    return n.startswith(("_autosave", "~")) or n.endswith(("-bak", ".bak", ".lck"))
+
+
+def kicad_files(project: Path, ext: str) -> list:
+    """The real files '*<ext>' (e.g. '.kicad_pcb') directly in the project folder, sorted, without KiCad's
+    autosave, lock and backup files. Every script finds the board, project and schematic through this."""
+    return sorted(p for p in Path(project).glob("*" + ext) if p.is_file() and not is_side_file(p.name))
+
+
 def project_files(project: Path) -> dict:
-    """The single .kicad_pro/.kicad_pcb/.kicad_sch/.kicad_dru of a project (by the .kicad_pro stem)."""
-    pros = sorted(project.glob("*.kicad_pro"))
+    """The single .kicad_pro/.kicad_pcb/.kicad_sch/.kicad_dru of a project (by the .kicad_pro stem).
+    KiCad's _autosave-* and backup files are ignored."""
+    project = Path(project)
+    pros = kicad_files(project, ".kicad_pro")
+    if len(pros) > 1:
+        # a board saved under another name (x.kicad_pcb.trial) makes KiCad write x.kicad_pcb.kicad_pro beside it:
+        # that stray is never the project
+        real = [p for p in pros if ".kicad_" not in p.stem]
+        if len(real) == 1:
+            pros = real
     if len(pros) != 1:
         raise SetupError(f"expected exactly one *.kicad_pro in {project}, found {len(pros)}")
     stem = pros[0].stem
@@ -47,12 +68,30 @@ def project_files(project: Path) -> dict:
             "sch": project / f"{stem}.kicad_sch", "dru": project / f"{stem}.kicad_dru"}
 
 
+def save_board(board, path) -> None:
+    """board.Save(path) (a pcbnew BOARD) without stray side files: saved under a name that does not end in
+    .kicad_pcb (x.kicad_pcb.tmp), KiCad also writes x.kicad_pcb.kicad_pro and .kicad_prl beside it, and a second
+    .kicad_pro in a project folder stops every later edit. Only files this save created are removed."""
+    path = Path(path)
+    side = [] if path.suffix == ".kicad_pcb" else [path.with_name(path.stem + ext)
+                                                     for ext in (".kicad_pro", ".kicad_prl")]
+    side = [p for p in side if not p.exists()]
+    try:
+        board.Save(str(path))
+    finally:
+        for p in side:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def load_config(project: Path) -> dict:
     cfg = project / "boardwright.json"
     if not cfg.is_file():
         return {}
     try:
-        return json.loads(cfg.read_text("utf-8"))
+        return json.loads(cfg.read_text("utf-8-sig"))
     except ValueError as exc:
         raise SetupError(f"boardwright.json is not valid JSON: {exc}")
 
@@ -113,6 +152,17 @@ def write_report(project: Path, name: str, data: dict, md_lines: list) -> None:
     reports.mkdir(exist_ok=True)
     (reports / f"{name}.json").write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", "utf-8")
     (reports / f"{name}.md").write_text("\n".join(md_lines).rstrip() + "\n", "utf-8")
+
+
+def remove_reports(project, *names) -> None:
+    """Delete reports/<name>.json and .md at the start of a run, before any setup check that can exit, so a run
+    that stops early cannot leave the previous run's 'pass' for the gates to read."""
+    for name in names:
+        for ext in (".json", ".md"):
+            try:
+                (Path(project) / "reports" / (name + ext)).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def md_table(head: list, rows: list) -> list:

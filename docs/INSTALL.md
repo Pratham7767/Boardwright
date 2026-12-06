@@ -73,24 +73,24 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 Boardwright's checks and board edits are also an MCP server you can install on its own. It needs Python 3.10+ and [uv](https://docs.astral.sh/uv/); it has no other dependencies.
 
 ```bash
-uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright-mcp
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
 ```
 
 Register that command with your MCP client as a stdio server. For Claude Code:
 
 ```bash
-claude mcp add boardwright -- uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright-mcp
+claude mcp add boardwright -- uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
 ```
 
 The same package has a helper command:
 
 ```bash
-uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright setup-engine
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright setup-engine
 ```
 
 `boardwright setup-engine` installs the routing engine, `boardwright new <folder>` starts a project, `boardwright doctor` checks the setup. The release page also has the package as a `.whl` file: `pip install boardwright-0.8.0-py3-none-any.whl`.
 
-Without Claude Code you get the 15 tools (status, check, edit, route, engine, export and the rest) but not the slash commands, the hooks that guard your own decisions, or the helper agents.
+Without Claude Code you get the 17 tools (status, check, edit, route, engine, export and the rest) but not the slash commands, the hooks that guard your own decisions, or the helper agents.
 
 ## Claude or ChatGPT
 
@@ -107,7 +107,7 @@ npm install -g @openai/codex
 codex login
 ```
 ```bash
-uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright setup-codex
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright setup-codex
 ```
 
 Then run `codex` in a Boardwright project folder. Codex reads the project's `AGENTS.md`, which holds the same rules the Claude skills follow.
@@ -127,7 +127,7 @@ To set up OmniRoute: menu → AI → *Through OmniRoute*, or run `boardwright se
 If you skipped it during the install, or it did not finish, run it again at any time. It keeps what is already there and correct.
 
 ```powershell
-uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright setup-engine
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright setup-engine
 ```
 
 What it routes well: 2- and 4-layer boards come out 89-100 % routed, with no new design-rule errors. Boards with 6 or more layers, or dense BGA parts, come out about half routed; Claude or you finish the rest. Fast signals (USB, Ethernet, differential pairs) and mains nets are left for you unless you ask. Measurements: [benchmark-engine.md](benchmark-engine.md).

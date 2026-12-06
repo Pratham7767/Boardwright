@@ -80,7 +80,7 @@ You can run any check by hand from the project folder. Each prints a short resul
 
 | Command | What it does |
 |---|---|
-| `python scripts/bw_edit.py . '<ops as JSON>'` | Edits the board in one call. The ops are `find`, `move`, `set`, `add`, `delete`, `netclass`, `rule`, `refill`, `place` and `route`. It answers with the DRC difference: new, fixed and unchanged errors, and unconnected before and after. KiCad must not have the board open; otherwise Claude uses the live KiCad tools |
+| `python scripts/bw_edit.py . @ops.json` | Edits the board in one call. The ops are JSON in a file (`@file`); JSON typed on the command line breaks in Windows PowerShell, which strips its quotes. The ops are `find`, `move`, `set`, `add`, `delete`, `netclass`, `rule`, `refill`, `place` and `route`. It answers with the DRC difference: new, fixed and unchanged errors, and unconnected before and after. KiCad must not have the board open; otherwise Claude uses the live KiCad tools |
 | `python scripts/history.py . list` | Lists the saved steps. `diff` compares two. `restore` goes back to one. It saves the current state first, and refuses while KiCad has the file open |
 | `python scripts/history.py . stage-commit N "name"` | Commits only the design files and `reports/` after stage N passes |
 | `python scripts/routing_plan.py . verify` | Checks that nothing is routed outside a corridor you approved |
@@ -143,7 +143,7 @@ The rules Claude follows are in `skills/boardwright/references/`. Each rule name
 The checks are plain Python programs, so other AI coding agents (Codex, OpenCode, Grok and others) can run them too. Every stage can be resumed from the files (`status.py` and `plan.py`) by any session or agent.
 
 - **`AGENTS.md`:** every new project folder gets this file. It holds the same rules as the skill, how to start, and how to pick up a stage another session stopped. Codex, OpenCode and several others read it by themselves. The agent starts with `python scripts/status.py .` and `python scripts/plan.py .`, so it works from the files and not from an old conversation.
-- **`scripts/bw_mcp.py`:** a small MCP server. It lets an agent call the read-only and checking programs as tools: `status`, `plan`, `run_gates`, `sch_check`, `history_list`, `fab_check`, `routing_plan_show` and `board_find`. It has no editing tools. The agent edits in its own shell, under the rules in `AGENTS.md`, and only you approve routing corridors.
+- **`scripts/bw_mcp.py`:** a small MCP server with 17 tools: status, check, find, edit, place, route, history, plan, fab, lifecycle, diagnostics, engine, setup, digest, export, guide and read. The write tools (edit, place, route, engine, setup) take the project's edit lock and save an undoable history step. Routing-corridor approvals, diagnostics consent and history restore have no tool: only you can do them.
 
 To add it to an agent that supports MCP servers, register a server that runs the command `python` with the argument `<path>/plugin/scripts/bw_mcp.py`, and set its working directory to the project folder. Each tool also accepts a `project` argument if the agent cannot set the working directory. Where the agent asks for a transport, choose stdio. The server needs only Python and, for `board_find`, KiCad's Python (found the same way as `kicad-cli`; set `KICAD_CLI` if it is not).
 

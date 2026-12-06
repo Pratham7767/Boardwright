@@ -1,6 +1,6 @@
 {
  "version": 1,
- "_comment": "Boardwright pipeline graph, read by plan.py. kind: model | script | helper | user | gate. needs = dependencies; loop_to = where work returns when a gate fails (not a dependency); invalidated_by = design files (sch, pcb, dru, pro) whose change reopens the node; when = hazardous | fast | machine_assembly. Evidence (auto-detected completion): file, file_contains [file, text], gate (row of reports/gates.json), json_ok (+ true_key or zero_key), glob_min [pattern, n], config_key (boardwright.json). A gate node must have evidence and can never be marked done by hand.",
+ "_comment": "Boardwright pipeline graph, read by plan.py. kind: model | script | helper | user | gate. needs = dependencies; loop_to = where work returns when a gate fails (not a dependency); invalidated_by = design files (sch, pcb, dru, pro) whose change reopens the node; when = hazardous | fast | machine_assembly. Evidence (auto-detected completion): file, file_contains [file, text], gate (row of reports/gates.json), json_ok (+ true_key or zero_key), glob_min [pattern, n], glob_per [pattern, 'parts' | other pattern] (at least one file per distinct part in the schematic, or per file of the other pattern), config_key (boardwright.json). A gate node must have evidence and can never be marked done by hand.",
  "nodes": [
   {
    "id": "spec.interview",
@@ -56,14 +56,14 @@
    "id": "parts.datasheets",
    "stage": 2,
    "kind": "model",
-   "title": "Download each datasheet PDF into datasheets/ (ask user if blocked)",
+   "title": "Download each datasheet PDF into datasheets/, one per distinct part in the schematic (ask user if blocked)",
    "needs": [
     "parts.select"
    ],
    "evidence": {
-    "glob_min": [
+    "glob_per": [
      "datasheets/*.pdf",
-     1
+     "parts"
     ]
    }
   },
@@ -89,9 +89,9 @@
    "fanout": "per part",
    "run": "helper: datasheet-reader",
    "evidence": {
-    "glob_min": [
+    "glob_per": [
      "datasheets/*.facts.md",
-     1
+     "datasheets/*.pdf"
     ]
    }
   },
@@ -248,7 +248,8 @@
     "true_key": "pass"
    },
    "invalidated_by": [
-    "sch"
+    "sch",
+    "cfg"
    ],
    "loop_to": "sch.draw"
   },
@@ -304,7 +305,8 @@
    },
    "invalidated_by": [
     "pro",
-    "dru"
+    "dru",
+    "cfg"
    ],
    "loop_to": "layout.rules"
   },
@@ -324,7 +326,8 @@
    },
    "invalidated_by": [
     "pro",
-    "pcb"
+    "pcb",
+    "cfg"
    ],
    "loop_to": "layout.rules"
   },
@@ -437,7 +440,8 @@
     "true_key": "pass"
    },
    "invalidated_by": [
-    "pcb"
+    "pcb",
+    "cfg"
    ],
    "loop_to": "layout.route_critical"
   },
@@ -459,7 +463,8 @@
    "invalidated_by": [
     "pcb",
     "dru",
-    "pro"
+    "pro",
+    "cfg"
    ],
    "loop_to": "layout.route_critical"
   },
@@ -479,7 +484,8 @@
    },
    "invalidated_by": [
     "pcb",
-    "dru"
+    "dru",
+    "cfg"
    ],
    "loop_to": "layout.route_critical"
   },
@@ -499,7 +505,8 @@
    },
    "invalidated_by": [
     "pro",
-    "pcb"
+    "pcb",
+    "cfg"
    ],
    "loop_to": "layout.rules"
   },
@@ -522,11 +529,13 @@
    ],
    "run": "KiCad python: scripts/block_check.py .",
    "evidence": {
-    "file": "reports/block-check.json"
+    "json_ok": "reports/block-check.json",
+    "zero_key": "errors"
    },
    "invalidated_by": [
     "pcb",
-    "sch"
+    "sch",
+    "cfg"
    ]
   },
   {
@@ -539,10 +548,12 @@
    ],
    "run": "python scripts/pdn_check.py .",
    "evidence": {
-    "file": "reports/pdn.json"
+    "json_ok": "reports/pdn.json",
+    "true_key": "pass"
    },
    "invalidated_by": [
-    "sch"
+    "sch",
+    "cfg"
    ]
   },
   {
@@ -606,10 +617,12 @@
    ],
    "run": "KiCad python: scripts/emc_geometry.py .",
    "evidence": {
-    "file": "reports/emc-geometry.json"
+    "json_ok": "reports/emc-geometry.json",
+    "true_key": "gate_no_critical"
    },
    "invalidated_by": [
-    "pcb"
+    "pcb",
+    "cfg"
    ]
   },
   {
@@ -623,10 +636,12 @@
    "parallel": "emc-measure",
    "run": "python scripts/emc_harmonics.py .",
    "evidence": {
-    "file": "reports/emc-harmonics.json"
+    "json_ok": "reports/emc-harmonics.json",
+    "true_key": "pass"
    },
    "invalidated_by": [
-    "pcb"
+    "pcb",
+    "cfg"
    ]
   },
   {
@@ -640,10 +655,12 @@
    ],
    "run": "KiCad python: scripts/emc_rules.py .",
    "evidence": {
-    "file": "reports/emc-rules.json"
+    "json_ok": "reports/emc-rules.json",
+    "true_key": "pass"
    },
    "invalidated_by": [
-    "pcb"
+    "pcb",
+    "cfg"
    ]
   },
   {
@@ -786,7 +803,8 @@
    ],
    "run": "python scripts/lifecycle_check.py .",
    "evidence": {
-    "file": "reports/lifecycle.json"
+    "json_ok": "reports/lifecycle.json",
+    "true_key": "pass"
    },
    "invalidated_by": [
     "sch"
@@ -822,7 +840,8 @@
    ],
    "run": "python scripts/parts_register.py .",
    "evidence": {
-    "file": "reports/parts-register.json"
+    "json_ok": "reports/parts-register.json",
+    "true_key": "pass"
    },
    "invalidated_by": [
     "sch"

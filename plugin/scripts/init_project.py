@@ -2,9 +2,12 @@
 """Create a PCB pipeline project folder from the plugin templates.
 
 Usage:  python init_project.py <target_dir> [--name NAME] [--update-scripts]
---update-scripts replaces the gate scripts in <target_dir>/scripts with the plugin's current ones.
+--update-scripts replaces the gate scripts in <target_dir>/scripts with the plugin's current ones and
+removes the ones an older plugin shipped (listed in scripts/.boardwright-files.json) that this one dropped.
+Your own files in scripts/ are never touched.
 Never overwrites existing files.
 """
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -17,6 +20,7 @@ for _s in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
+MANIFEST = ".boardwright-files.json"
 GITIGNORE = ["*.kicad_prl", "*-backups/", "fp-info-cache", "__pycache__/",
              ".env", "secrets.env", "~*.lck", ".history/", ".boardwright/"]
 
@@ -97,6 +101,22 @@ def main():
     else:
         place(qsrc, qdst)
         print("copied   scripts/quiet_site/sitecustomize.py")
+    # the manifest lists what the plugin shipped here, so a later --update-scripts can remove files a newer
+    # plugin no longer has (and never touches the user's own files, which are not in it)
+    shipped = sorted(s.name for s in list(here.glob("*.py")) + list(here.glob("*.json")) if s.name not in plugin_only)
+    manifest = target / "scripts" / MANIFEST
+    try:
+        old = json.loads(manifest.read_text("utf-8")).get("files", []) if manifest.is_file() else []
+    except (OSError, ValueError, AttributeError):
+        old = []
+    if update:
+        for name in sorted(set(old) - set(shipped)):
+            f = target / "scripts" / name
+            if f.is_file() and not f.is_symlink() and Path(name).name == name:
+                f.unlink()
+                print(f"removed  scripts/{name} (the plugin no longer ships it)")
+    keep = shipped if update or not old else sorted(set(old) | set(shipped))   # a plain run must not forget old names
+    manifest.write_text(json.dumps({"files": keep}, indent=1), "utf-8")
     for d in ("reports", "datasheets", "fab"):
         (target / d).mkdir(exist_ok=True)
     gi = target / ".gitignore"

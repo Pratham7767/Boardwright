@@ -5,7 +5,8 @@
 ## What can be checked automatically
 
 - **LCSC**: look up each part number on lcsc.com through a browser tool (`https://www.lcsc.com/search?q=<part number>`). If the site rate-limits or shows a verification page, wait and retry later; never work around it. Record own stock, partner stock as a separate number, price at the build quantity, and the supplier number.
-- **Everything else is checked by the user by hand.** DigiKey, Mouser and most regional distributors block automated browsing. Do not try to get around that.
+- **DigiKey**: when the `status` tool says the DigiKey API keys are saved, use `lifecycle` with `source: "digikey"` for stock, price and lifecycle. The keys are already stored on this computer: never ask the user to paste them, and never put a key on a command line.
+- **Everything else is checked by the user by hand.** Mouser, DigiKey's website and most regional distributors block automated browsing. Do not try to get around that.
 
 ## Hand-check flow (stage 7)
 

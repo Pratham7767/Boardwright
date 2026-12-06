@@ -28,6 +28,7 @@ Exit 0 pass, 1 fail, 2 setup problem.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -35,12 +36,17 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bw_project import SetupError, load_config, md_table, project_files, write_report  # noqa: E402
+from bw_project import SetupError, load_config, md_table, project_files, remove_reports, write_report  # noqa: E402
 from spacing import material_group, required  # noqa: E402
 
 BEGIN = "# >>> boardwright generated spacing rules (creepage_rules.py --write; do not edit by hand) >>>"
 END = "# <<< boardwright generated spacing rules <<<"
 MIN_KICAD = (10, 0, 6)
+
+
+def round_up(x: float) -> float:
+    """x rounded UP to 0.01 mm: a rule value rounded to nearest could be below the requirement (1.294 -> 1.29)."""
+    return math.ceil(round(x * 100, 6)) / 100
 
 
 def kicad_version() -> tuple | None:
@@ -101,9 +107,9 @@ def plan_barriers(s: dict) -> list:
         else:
             cond = f"{a} && {side_expr('B', other)}"
         plans.append({"name": name, "slug": slug(name), "insulation": b.get("insulation", "basic"),
-                      "required": req, "use_mm": use, "rule_mm": round(val, 2),
-                      "clearance_rule_mm": round(max(req["clearance_mm"], float(use) if use else 0.0), 2),
-                      "condition": cond, "hot_classes": hot})
+                      "required": req, "use_mm": use, "rule_mm": round_up(val),
+                      "clearance_rule_mm": round_up(max(req["clearance_mm"], float(use) if use else 0.0)),
+                      "condition": cond, "hot_classes": hot, "to_rest": to_rest, "other_classes": other})
     return plans
 
 
@@ -195,9 +201,27 @@ def check(project: Path, f: dict, plans: list) -> tuple:
         b = json.loads(bpath.read_text("utf-8"))
         if bpath.stat().st_mtime < f["pcb"].stat().st_mtime:
             problems.append("reports/barrier.json is older than the board: rerun barrier_check.py")
-        bmin = b.get("minimum_all_mm")
-        bclasses = set(b.get("hazard_netclasses") or [])
+        per = {str(e.get("name")): e for e in b.get("barriers") or []
+               if isinstance(e, dict) and e.get("source") == "safety"}
         for p in plans:
+            e = per.get(p["name"])
+            if per and e is None:
+                problems.append(f"barrier_check.py did not measure '{p['name']}': rerun it (scripts/barrier_check.py .)")
+                continue
+            if e is not None:      # measured on its own, against its own distance
+                bmin = e.get("minimum_all_mm")
+                bclasses = set(e.get("hazard_netclasses") or [])
+                if e.get("pass") is False:
+                    problems.append(f"barrier_check.py: '{p['name']}' is "
+                                    f"{bmin if bmin is not None else '?'} mm at its closest, below its "
+                                    f"{e.get('min_mm')} mm")
+            else:                  # a report from before per-barrier measuring, or a hand-written 'barrier' section
+                if len(plans) > 1:     # one overall minimum cannot be attributed to one of several barriers
+                    problems.append(f"reports/barrier.json has no per-barrier result for '{p['name']}' and there are "
+                                    f"{len(plans)} barriers: rerun barrier_check.py (scripts/barrier_check.py .)")
+                    continue
+                bmin = b.get("minimum_all_mm")
+                bclasses = set(b.get("hazard_netclasses") or [])
             if not (bclasses & set(p["hot_classes"])):
                 problems.append(f"barrier_check.py measured classes {sorted(bclasses)}, none of which is on the hazardous "
                                 f"side of '{p['name']}' ({', '.join(p['hot_classes'])}): the cross-check did not cover it")
@@ -221,23 +245,64 @@ def check(project: Path, f: dict, plans: list) -> tuple:
     return rows, problems, notes
 
 
+def hazardous_reason(project: Path, cfg: dict) -> str:
+    """Why the board counts as hazardous (same signs as plan.py and safety_class.py), or "" if nothing says so."""
+    s = cfg.get("safety") if isinstance(cfg, dict) else None
+    if isinstance(cfg, dict) and "barrier" in cfg:
+        return "boardwright.json has a 'barrier' section"
+    if isinstance(s, dict) and s.get("mains"):
+        return "boardwright.json has a safety.mains section"
+    if isinstance(s, dict) and any(isinstance(d, dict) and d.get("kind") == "mains" for d in s.get("domains") or []):
+        return "boardwright.json has a voltage domain of kind 'mains'"
+    pm = project / "PROJECT.md"
+    if pm.is_file():
+        text = pm.read_text("utf-8", errors="replace")
+        # "yes / no" is the template's unanswered placeholder, not an answer
+        from safety_class import HAZARD_YES_RE
+        if HAZARD_YES_RE.search(text):
+            return "PROJECT.md says the board is mains-connected or carries a hazardous voltage"
+    return ""
+
+
 def main(argv: list) -> int:
     args = [a for a in argv if not a.startswith("--")]
     project = Path(args[0]).resolve() if args else Path.cwd()
+    remove_reports(project, "creepage")          # a setup error must not leave an old pass
     try:
         f = project_files(project)
-        s = load_config(project).get("safety")
+        cfg = load_config(project)
+        s = cfg.get("safety")
         if not isinstance(s, dict) or not s.get("barriers"):
-            print("creepage_rules: no safety.barriers in boardwright.json; nothing to check (low-voltage board).")
-            write_report(project, "creepage", {"pass": True, "barriers": [], "errors": 0},
-                         ["# Creepage and clearance (creepage_rules.py)", "", "No barriers declared.", "",
-                          "Result: PASS"])
+            why = hazardous_reason(project, cfg)
+            if why:
+                # nothing measured is not a pass on a board that carries a hazardous voltage
+                print(f"creepage_rules: FAIL: {why}, but boardwright.json declares no safety.barriers, so no "
+                      "spacing was checked (see references/high-voltage.md).")
+                write_report(project, "creepage", {"pass": False, "barriers": [], "errors": 1,
+                                                   "problems": [f"{why}; no barriers declared"]},
+                             ["# Creepage and clearance (creepage_rules.py)", "",
+                              f"{why}, but no safety.barriers are declared: no spacing was checked.", "",
+                              "Result: FAIL"])
+                return 1
+            print("creepage_rules: no safety.barriers in boardwright.json and nothing marks the board hazardous; "
+                  "nothing to check (low-voltage board).")
+            write_report(project, "creepage", {"pass": True, "applies": False, "barriers": [], "errors": 0},
+                         ["# Creepage and clearance (creepage_rules.py)", "",
+                          "Not applicable: no barriers declared, and neither PROJECT.md nor boardwright.json marks "
+                          "the board mains-connected or hazardous.", "", "Result: PASS (not applicable)"])
             return 0
         plans = plan_barriers(s)
     except (SetupError, ValueError) as exc:
         print(f"creepage_rules: setup problem: {exc}")
         return 2
     if "--write" in argv:
+        ver = kicad_version()
+        if ver is not None and ver < (10, 0, 0):
+            # KiCad 9 does not know (constraint creepage ...): it would ignore the whole rules file, dropping
+            # every other custom rule with it
+            print(f"creepage_rules: KiCad {'.'.join(map(str, ver))} cannot read 'constraint creepage'; nothing "
+                  f"written. The creepage gate needs KiCad {'.'.join(map(str, MIN_KICAD))} or newer.")
+            return 2
         write_rules(f["dru"], plans)
         print(f"wrote {len(plans) * 2} rules to {f['dru'].name} (backup: {f['dru'].name}.bak)")
         for p in plans:

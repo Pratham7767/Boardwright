@@ -26,7 +26,7 @@ Also lists the nets that own a copper zone (planes and pours). Prints one JSON l
 
 merge: the output is the base board with the copper (tracks and vias) of the listed nets replaced by the
 copper of the same nets in the result board. Every other net keeps exactly the copper it had in the base,
-whatever the router did to it. Zones are refilled. Prints one JSON line.
+whatever the router did to it; copper the user locked is kept, never removed. Zones are refilled. Prints one JSON line.
 """
 from __future__ import annotations
 
@@ -51,12 +51,30 @@ def cmd_dsn(a):
 
 
 def cmd_ses(a):
+    """KiCad's session import deletes the board's unlocked tracks and vias and skips the session's fixed ones, so
+    the copper locked in the router's copy (the nets in the optional json list, and the stitching vias) is locked
+    here too for the import and unlocked again after it; otherwise it came back missing (royalblue: 21 complete
+    nets broken)."""
     pcbnew, b = load(a[0])
+    nets = set(json.loads(open(a[3], encoding="utf-8").read())) if len(a) > 3 else set()
+    mine = [t for t in b.GetTracks() if not t.IsLocked() and t.GetNetname() in nets]
+    mine += [v for v in stitching_vias(b, pcbnew) if v.GetNetname() not in nets]
+    for t in mine:
+        t.SetLocked(True)
     ok = pcbnew.ImportSpecctraSES(b, a[1])
     if ok:
+        for t in mine:
+            t.SetLocked(False)
         b.Save(a[2])
-    print(json.dumps({"ok": bool(ok)}))
+    print(json.dumps({"ok": bool(ok), "kept_locked": len(mine)}))
     return 0 if ok else 1
+
+
+def stitching_vias(b, pcbnew):
+    """Unlocked vias of a net that no track ends on (zone stitching, thermal vias)."""
+    ends = {(q.x, q.y) for t in b.GetTracks() if t.Type() == pcbnew.PCB_TRACE_T for q in (t.GetStart(), t.GetEnd())}
+    return [v for v in b.GetTracks() if v.Type() == pcbnew.PCB_VIA_T and v.GetNetCode() > 0 and not v.IsLocked()
+            and (v.GetPosition().x, v.GetPosition().y) not in ends]
 
 
 def copper_of(b, pcbnew):
@@ -294,24 +312,98 @@ def cmd_textguard(a):
         if d.Type() not in (pcbnew.PCB_TEXT_T, pcbnew.PCB_TEXTBOX_T) or not pcbnew.IsCopperLayer(d.GetLayer()):
             continue
         box = d.GetBoundingBox()
-        z = pcbnew.ZONE(b)
-        z.SetIsRuleArea(True)
-        z.SetDoNotAllowTracks(True)
-        z.SetDoNotAllowVias(True)
-        z.SetDoNotAllowZoneFills(False)
-        z.SetDoNotAllowPads(False)
-        z.SetDoNotAllowFootprints(False)
-        z.SetLayer(d.GetLayer())
-        o = z.Outline()
-        o.NewOutline()
-        for x, y in ((box.GetLeft(), box.GetTop()), (box.GetRight(), box.GetTop()),
-                     (box.GetRight(), box.GetBottom()), (box.GetLeft(), box.GetBottom())):
-            o.Append(x, y)
-        b.Add(z)
+        keepout(b, pcbnew, d.GetLayer(), ((box.GetLeft(), box.GetTop()), (box.GetRight(), box.GetTop()),
+                                          (box.GetRight(), box.GetBottom()), (box.GetLeft(), box.GetBottom())))
         n += 1
+    try:
+        extra = router_guards(b, pcbnew)
+    except Exception as e:                 # never lose the text keep-outs and locks above over these
+        extra = {"guards_failed": f"{type(e).__name__}: {e}"[:200]}
     b.Save(a[1])
-    print(json.dumps({"guarded": n, "locked": locked}))
+    print(json.dumps({"guarded": n, "locked": locked, **extra}))
     return 0
+
+
+def keepout(b, pcbnew, layer, points):
+    """A rule area on one copper layer that forbids tracks and vias (KiCad exports it as a Specctra keepout)."""
+    z = pcbnew.ZONE(b)
+    z.SetIsRuleArea(True)
+    z.SetDoNotAllowTracks(True)
+    z.SetDoNotAllowVias(True)
+    z.SetDoNotAllowZoneFills(False)
+    z.SetDoNotAllowPads(False)
+    z.SetDoNotAllowFootprints(False)
+    z.SetLayer(layer)
+    o = z.Outline()
+    o.NewOutline()
+    for x, y in points:
+        o.Append(int(x), int(y))
+    b.Add(z)
+
+
+def _inflated(pcbnew, fill, amount):
+    """[[(x, y), ...] per outline] of a SHAPE_POLY_SET filled by fill(ps), grown by amount (nm)."""
+    ps = pcbnew.SHAPE_POLY_SET()
+    fill(ps)
+    if amount > 0:
+        ps.Inflate(int(amount), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, 5000)
+    out = []
+    for i in range(ps.OutlineCount()):
+        c = ps.Outline(i)
+        out.append([(c.CPoint(k).x, c.CPoint(k).y) for k in range(c.PointCount())])
+    return out
+
+
+def router_guards(b, pcbnew):
+    """Fixes for what KiCad's Specctra export leaves out or gets wrong, in the routers' copy only (the merge
+    takes tracks and vias, never these). Ideas from fastroute's KiCad plugin (GPL; reimplemented, not copied):
+    - rule areas that forbid neither tracks nor vias are exported as full keepouts (KiCad 10's multichannel
+      placement areas blocked whole channels): removed here;
+    - Freerouting keeps its copper-to-edge clearance only from the outer outline, so cutouts inside the board
+      get a keepout grown by the board's copper-to-edge clearance;
+    - a pad without a net that asks for its own clearance (fiducial, mounting hole) exports with the default
+      one: it gets a keepout of its shape grown by that clearance;
+    - a via that no track ends on (zone stitching, thermal vias) is a dangling tail to Freerouting, which deletes
+      it after every pass, and the merge then takes the net without it: locked, so it is exported as fixed."""
+    ds = b.GetDesignSettings()
+    # read before any change: after b.Remove() the net settings came back as a bare SwigPyObject (multichannel)
+    default = ds.m_NetSettings.GetDefaultNetclass().GetClearance()
+    edge = ds.m_CopperEdgeClearance
+    stack = list(b.GetEnabledLayers().CuStack())
+    got = {"rule_areas_dropped": 0, "cutout_keepouts": 0, "pad_keepouts": 0, "stitching_vias_locked": 0}
+    outline = pcbnew.SHAPE_POLY_SET()
+    if edge > 0 and b.GetBoardPolygonOutlines(outline, False):
+        for i in range(outline.OutlineCount()):
+            for j in range(outline.HoleCount(i)):
+                for pts in _inflated(pcbnew, lambda ps, h=outline.Hole(i, j): ps.AddOutline(h), edge):
+                    for lay in stack:
+                        keepout(b, pcbnew, lay, pts)
+                got["cutout_keepouts"] += 1
+    for p in b.GetPads():
+        if p.GetNetCode() > 0:
+            continue
+        clr = max(p.GetLocalClearance() or 0, p.GetParentFootprint().GetLocalClearance() or 0)
+        if clr <= default:
+            continue
+        for lay in p.GetLayerSet().CuStack():
+            if lay not in stack:
+                continue
+            for pts in _inflated(pcbnew, lambda ps, lay=lay: p.TransformShapeToPolygon(
+                    ps, lay, 0, 5000, pcbnew.ERROR_OUTSIDE), clr):
+                keepout(b, pcbnew, lay, pts)
+        got["pad_keepouts"] += 1
+    for v in stitching_vias(b, pcbnew):
+        v.SetLocked(True)
+        got["stitching_vias_locked"] += 1
+    # last: reading the board after a b.Remove() crashed KiCad's Python (GetPads, multichannel's placement areas)
+    for z in list(b.Zones()):
+        if z.GetIsRuleArea() and not z.GetDoNotAllowTracks() and not z.GetDoNotAllowVias():
+            g = z.GetParentGroup()
+            if g:
+                g.RemoveItem(z)
+            b.Remove(z)
+            got["rule_areas_dropped"] += 1
+    return got
 
 
 def track_sig(t, pcbnew):
@@ -506,20 +598,39 @@ def cmd_grids(a):
     return 0
 
 
+def merge_sig(pcbnew, t):
+    """What makes two tracks or vias the same copper: kind, net, layer, position(s) and size."""
+    if t.Type() == pcbnew.PCB_VIA_T:
+        p = t.GetPosition()
+        return ("via", t.GetNetname(), p.x, p.y, t.GetWidth(), t.GetDrill())
+    a, b = t.GetStart(), t.GetEnd()
+    ends = tuple(sorted(((a.x, a.y), (b.x, b.y))))
+    return ("track", t.GetNetname(), t.GetLayer(), ends, t.GetWidth())
+
+
 def cmd_merge(a):
     pcbnew, base = load(a[0])
     _p, res = load(a[1])
     nets = set(json.loads(open(a[3], encoding="utf-8").read()))
     # decide first, remove last: removing items leaves the wrappers stale
-    old = [t for t in base.GetTracks() if t.GetNetname() in nets]
+    # copper the user locked stays (a router may have routed around it or dropped it), and the router's copy of it
+    # is not added a second time
+    kept = [t for t in base.GetTracks() if t.GetNetname() in nets and t.IsLocked()]
+    old = [t for t in base.GetTracks() if t.GetNetname() in nets and not t.IsLocked()]
     new = [t for t in res.GetTracks() if t.GetNetname() in nets]
+    have = {merge_sig(pcbnew, t) for t in kept}
     for t in old:
         base.Remove(t)
     added = {}
+    skipped = []
     for t in new:
+        if merge_sig(pcbnew, t) in have:
+            continue
         c = t.Duplicate()
         net = base.FindNet(t.GetNetname())
         if net is None:
+            if t.GetNetname() not in skipped:
+                skipped.append(t.GetNetname())           # a net the base board does not have: reported, not silent
             continue
         c.SetNet(net)
         base.Add(c)
@@ -527,7 +638,7 @@ def cmd_merge(a):
         added.setdefault(t.GetNetname(), [0, 0])[k] += 1
     pcbnew.ZONE_FILLER(base).Fill(base.Zones())
     base.Save(a[2])
-    print(json.dumps({"ok": True, "copper": added}))
+    print(json.dumps({"ok": True, "copper": added, "kept_locked": len(kept), "skipped": skipped}))
     return 0
 
 

@@ -1,7 +1,8 @@
 """Routing plan mode: corridors proposed by Claude, approved by the designer, routed only inside.
 
     python scripts/routing_plan.py . propose @plan.json   save a plan (every corridor: proposed)
-    python scripts/routing_plan.py . draw                 draw the corridors on User.4 in the board
+    python scripts/routing_plan.py . draw                 draw the corridors on User.4 in the board (only its own
+                                                          drawings are replaced; yours on User.4 stay)
     python scripts/routing_plan.py . show                            the plan as a table
     python scripts/routing_plan.py . verify               is every track of a planned net inside its corridor?
 
@@ -16,7 +17,8 @@ plan.json: {"planes": [{"layer": "In1.Cu", "net": "/GND", "role": "reference for
 Only the designer approves or rejects a corridor: they type `/boardwright:pcb-plan approve c1 c3`
 (or `reject c2`, `approve all`) and the plugin's prompt hook records it from what they typed. There is
 no command for Claude to approve, and the plan file may not be edited by hand (the edit hook refuses).
-A corridor proposed again with a different path or layers goes back to "proposed".
+A corridor proposed again with a different path, layers, nets, half width, track width or impedance goes back
+to "proposed".
 
 The plan lives in reports/routing-plan.json and reports/routing-plan.md. bw_edit's route and add ops,
 and the live pcb_add_tracks tool, refuse a planned-mode net that has no approved corridor, and route
@@ -38,11 +40,44 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from bw_project import load_config, md_table  # noqa: E402
+from bw_project import SetupError, load_config, md_table, project_files  # noqa: E402
 
 MM = 1e6
 PLAN_LAYER = "User.4"
-TAG = "bw-plan"
+TAG = "bw-plan"          # starts the text of every label draw adds; the ids of its shapes are kept in DRAWN
+
+
+def drawn_path(proj: Path) -> Path:
+    return proj / ".boardwright" / "plan-drawn.json"
+
+
+def drawn_ids(proj: Path) -> set:
+    """The ids (KiCad item UUIDs) of the shapes the last `draw` added, so the next one removes only those."""
+    try:
+        d = json.loads(drawn_path(proj).read_text("utf-8"))
+        return {str(x) for x in d.get("ids", [])}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def save_drawn(proj: Path, ids) -> None:
+    import history
+    history.own_dir(proj)
+    drawn_path(proj).write_text(json.dumps({"tag": TAG, "ids": sorted(ids)}), "utf-8")
+
+
+def is_own_drawing(item, ids: set) -> bool:
+    """True for an item that `draw` added: a shape whose id it recorded, or a label whose text starts with TAG."""
+    try:
+        if item.m_Uuid.AsString() in ids:
+            return True
+    except Exception:
+        pass
+    get_text = getattr(item, "GetText", None)
+    try:
+        return bool(get_text) and str(get_text()).startswith(TAG + " ")
+    except Exception:
+        return False
 
 
 def plan_path(proj: Path) -> Path:
@@ -60,6 +95,24 @@ def mode_on(proj: Path) -> bool:
         return bool(load_config(proj).get("routing_plan"))
     except Exception:
         return False
+
+
+def board_path(proj: Path):
+    """The project's own board (by the .kicad_pro name), or None with a printed reason. Never glob(): a folder
+    name with [ ] matches nothing, and a stray x-backup.kicad_pcb must not be taken for the board."""
+    try:
+        pcb = project_files(proj)["pcb"]
+    except SetupError as exc:
+        print(f"setup problem: {exc}")
+        return None
+    if not pcb.is_file():
+        print(f"setup problem: no board {pcb.name} in {proj}")
+        return None
+    return pcb
+
+
+# what the designer approves: a change to any of these sends the corridor back to "proposed"
+APPROVED_FIELDS = ("path", "layers", "nets", "half_width_mm", "width_mm", "impedance_ohm")
 
 
 def load(proj: Path) -> dict:
@@ -175,8 +228,7 @@ def cmd_propose(proj: Path, src: str) -> int:
                 print(f"corridor {c.get('id', '?')}: needs '{k}'")
                 return 2
         prev = old.get(c["id"])
-        same = prev and prev.get("path") == c["path"] and prev.get("layers") == c["layers"] and \
-            prev.get("nets") == c["nets"] and prev.get("half_width_mm") == c.get("half_width_mm")
+        same = bool(prev) and all(prev.get(k) == c.get(k) for k in APPROVED_FIELDS)
         c["status"] = prev["status"] if same else "proposed"
         for k in ("decided_at", "decided_by"):
             if same and prev.get(k):
@@ -206,19 +258,22 @@ def cmd_propose(proj: Path, src: str) -> int:
 def cmd_draw(proj: Path) -> int:
     import kicad_python
     kicad_python.ensure(__file__)
-    import glob
     import pcbnew
-    pcb = Path(glob.glob(str(proj / "*.kicad_pcb"))[0])
+    pcb = board_path(proj)
+    if pcb is None:
+        return 2
     if (pcb.parent / f"~{pcb.name}.lck").exists():
         print("KiCad has the board open: close it to draw the plan, or look at reports/routing-plan.md.")
         return 2
     b = pcbnew.LoadBoard(str(pcb))
     lid = b.GetLayerID(PLAN_LAYER)
-    for d in list(b.GetDrawings()):
-        if d.GetLayer() == lid:
+    old_ids = drawn_ids(proj)
+    for d in list(b.GetDrawings()):           # only what an earlier draw added: the designer's own User.4 stays
+        if d.GetLayer() == lid and is_own_drawing(d, old_ids):
             b.Remove(d)
     plan = load(proj)
     n = 0
+    new_ids = set()
     for c in plan["corridors"]:
         if c["status"] == "rejected":
             continue
@@ -231,14 +286,16 @@ def cmd_draw(proj: Path) -> int:
             s.SetWidth(int(2 * c.get("half_width_mm", 1.0) * MM))
             s.SetLayer(lid)
             b.Add(s)
+            new_ids.add(s.m_Uuid.AsString())
             n += 1
         t = pcbnew.PCB_TEXT(b)
-        t.SetText(f"{c['id']} {c['status']}: {' '.join(c['nets'])} ({','.join(c['layers'])})")
+        t.SetText(f"{TAG} {c['id']} {c['status']}: {' '.join(c['nets'])} ({','.join(c['layers'])})")
         t.SetPosition(pcbnew.VECTOR2I(int(pts[0][0] * MM), int(pts[0][1] * MM)))
         t.SetLayer(lid)
         t.SetTextSize(pcbnew.VECTOR2I(int(0.6 * MM), int(0.6 * MM)))
         b.Add(t)
     b.Save(str(pcb))
+    save_drawn(proj, new_ids)
     print(f"drew {n} corridor segment(s) on {PLAN_LAYER}; turn that layer on in KiCad to see them")
     return 0
 
@@ -258,10 +315,11 @@ def cmd_show(proj: Path) -> int:
 def cmd_verify(proj: Path) -> int:
     import kicad_python
     kicad_python.ensure(__file__)
-    import glob
     import pcbnew
-    pcb = glob.glob(str(proj / "*.kicad_pcb"))[0]
-    b = pcbnew.LoadBoard(pcb)
+    pcb = board_path(proj)
+    if pcb is None:
+        return 2
+    b = pcbnew.LoadBoard(str(pcb))
     plan = load(proj)
     bad = 0
     for c in plan["corridors"]:
@@ -299,7 +357,15 @@ def main(argv) -> int:
     if cmd == "propose" and len(argv) > 2:
         return cmd_propose(proj, argv[2])
     if cmd == "draw":
-        return cmd_draw(proj)
+        import history
+        import kicad_python
+        kicad_python.ensure(__file__)     # restarts under KiCad's Python first: the lock is taken once, by the child
+        try:                 # takes the edit lock when run directly; under the MCP server or a hook it is theirs
+            with history.edit_lock(proj, "plan draw", snap=True):
+                return cmd_draw(proj)
+        except history.LockBusy as exc:
+            print("refused: " + str(exc))
+            return 1
     if cmd == "show":
         return cmd_show(proj)
     if cmd == "verify":

@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bw_project import SetupError, load_config, md_table, nets_by_class, board_nets, project_files, write_report  # noqa: E402
+from bw_project import SetupError, load_config, md_table, nets_by_class, board_nets, project_files, remove_reports, write_report  # noqa: E402
 
 CONNECTOR = re.compile(r"^(J|P|CN|USB|X)\d", re.I)
 IC = re.compile(r"^(U|IC)\d", re.I)
@@ -52,6 +52,7 @@ def segs(t, pcbnew):
 
 def main(argv: list) -> int:
     project = Path(argv[0]).resolve() if argv else Path.cwd()
+    remove_reports(project, "emc-rules")         # a setup error must not leave an old pass
     try:
         f = project_files(project)
         cfg = load_config(project)
@@ -93,7 +94,9 @@ def main(argv: list) -> int:
         return bool(net) and net not in gnd and net not in hazard_nets and not POWER.search(net)             and (net in fast or all_signals)
 
     board = pcbnew.LoadBoard(str(f["pcb"]))
-    pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+    if pcbnew.ZONE_FILLER(board).Fill(board.Zones()) is False:
+        print("emc_rules: setup problem: the zone refill failed, so ground-pour gaps cannot be judged")
+        return 2
     cu = list(board.GetEnabledLayers().CuStack())
     gfill = {lid: [] for lid in cu}
     for z in board.Zones():
@@ -115,6 +118,18 @@ def main(argv: list) -> int:
     def add(rule, sev, item, where, detail):
         findings.append({"rule": rule, "severity": sev, "item": item,
                          "where": f"({where[0]:.2f}, {where[1]:.2f}) mm" if where else "", "detail": detail})
+
+    # A configured fast net 'USB_DP' is the board's '/USB_DP': match with or without the leading "/"; a name that
+    # matches no board net is a finding (else nothing is checked and the result reads "No findings")
+    def _norm(n):
+        return str(n).lstrip("/")
+    names = board_nets(f["pcb"])
+    wanted = {_norm(n) for n in fast}
+    present = {_norm(n) for n in names}
+    fast = {n for n in names if _norm(n) in wanted} | {n for n in fast if n in names}
+    for n in sorted(wanted - present):
+        add("R0", "HIGH", n, None, "declared as a fast net (emc_rules.fast_nets or high_speed.pairs) but there is no "
+            "such net on the board, so it was not checked: fix the name in boardwright.json")
 
     # R1: track over a gap in the reference pour
     tracks = [t for t in board.GetTracks() if t.GetClass() in ("PCB_TRACK", "PCB_ARC")]
@@ -231,7 +246,11 @@ def main(argv: list) -> int:
 
     # R5: ground coverage per layer
     outline = pcbnew.SHAPE_POLY_SET()
-    board_area = outline.Area() / 1e12 if board.GetBoardPolygonOutlines(outline, True) else 0
+    try:
+        have_outline = board.GetBoardPolygonOutlines(outline, True)
+    except TypeError:                                  # KiCad 9 takes one argument
+        have_outline = board.GetBoardPolygonOutlines(outline)
+    board_area = outline.Area() / 1e12 if have_outline else 0
     cover = {}
     for lid in cu:
         area = sum(p.Area() for p in gfill[lid]) / 1e12

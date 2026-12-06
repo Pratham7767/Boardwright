@@ -1,9 +1,15 @@
 """One-call board edits, with the DRC difference in the answer (run with KiCad's Python).
 
-    python scripts/bw_edit.py . '<ops as JSON>'          edit and save the board
-    python scripts/bw_edit.py . @ops.json                 the same, ops from a file
-    python scripts/bw_edit.py . '<ops>' --dry-run         do everything but save
+    python scripts/bw_edit.py . @ops.json                 edit and save the board, ops from a file (use this form)
+    python scripts/bw_edit.py . @ops.json --dry-run       do everything but save
+    python scripts/bw_edit.py . '<ops as JSON>'           the same with the JSON on the command line (bash only)
     python scripts/bw_edit.py . '{"find": ...}'           look only (no DRC, nothing saved)
+
+Write the ops to a JSON file and pass @file. Windows PowerShell 5.1 strips the double quotes from JSON on
+the command line ('{"move":"C1"}' arrives as {move:C1}), so inline JSON fails there; bash and the MCP tools
+are not affected. Run directly, a change takes the project's edit lock itself (history.edit_lock) and saves
+history steps before and after; under the MCP server or a Claude Code hook that already holds the lock it
+uses theirs.
 
 Any Python works: the script restarts itself under KiCad's own Python, which reads the board.
 The ops are one JSON object or a list of them, run in order. Lengths in mm, angles in degrees,
@@ -17,12 +23,14 @@ layers as KiCad names them (F.Cu). A selector is {"kind": ..., "ref": ..., "net"
   {"add": [{"track": {"from": [x, y], "to": [x, y], "width": 0.2, "layer": "F.Cu", "net": "/SDA"}},
            {"via": {"at": [x, y], "net": "/GND", "size": 0.6, "drill": 0.3}}]}
   {"delete": ["ab12cd34", ...]} (ids from find) or {"delete": {"kind": "track", "net": "/SDA"}}
+      (a net's tracks go with its vias unless a layer is given; kind via, zone and footprint work too)
   {"netclass": {"name": "I2C", "track_width": 0.25, "clearance": 0.2, "via_diameter": 0.6,
                 "via_drill": 0.3, "nets": ["/I2C_SCL"], "patterns": ["/I2C_*"]}}
   {"rule": {"name": "x", "text": "(rule \"x\" (condition ...) (constraint ...))"}} or {"rule": {"remove": "x"}}
   {"refill": true}
   {"place": {"ref": "C3", "near": "U1.17", "within": 2, "side": "F", "rot": [0, 90, 180, 270]}}
   {"route": ["/LED1", "/LED2"], "width": 0.2, "layers": ["F.Cu", "B.Cu"], "vias": true}
+      (optional "grid": 0.1 mm, "seconds": 240 for the whole op; a net the search gives up on says so)
 
 route refuses mains, hazardous and fast nets (boardwright.json safety domains above ES1,
 high_speed pairs, and net classes named like USB, HDMI, ETH, PCIe, LVDS, MIPI, DDR, HV or mains):
@@ -30,7 +38,9 @@ those are routed by hand and checked. KiCad must not have the board open (its ~*
 or use the kicad-live tools, which edit the open board.
 
 Answer: one line per op, then the DRC difference against the board as it was: new, fixed, unchanged
-errors, and unconnected items. Exit 0 ok, 1 an op failed or new DRC errors, 2 setup problem.
+errors, and unconnected items. A failed op leaves everything as it was (all or nothing), except route:
+the nets that routed are kept and saved, the ones that did not are listed. Exit 0 ok, 1 an op failed
+(or some nets did not route) or new DRC errors, 2 setup problem.
 """
 from __future__ import annotations
 
@@ -42,6 +52,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 for _s in (sys.stdout, sys.stderr):
@@ -53,7 +64,7 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from bw_project import SetupError, load_config, nets_by_class, project_files  # noqa: E402
+from bw_project import SetupError, load_config, nets_by_class, project_files, save_board  # noqa: E402
 
 MM = 1e6
 MAX_OUT = 12000
@@ -63,6 +74,8 @@ FAST_CLASS = re.compile(r"(?i)usb|hdmi|eth|pcie|lvds|mipi|ddr|serdes|sata|^hv|ma
 # interface word must stand alone (video's CSIO- is a chip select) and the name must end like a pair member
 FAST_NAME = re.compile(r"(?i)(?<![a-z])(hdmi|pcie|dphy|mipi|lvds|sata|serdes|usb\w*|csi\d*|dsi\d*)(?![a-z])"
                        r"[^/]*?([_.]?(d[pm]|[pn])\d*|\+|-)$")
+# not matched: plain D+/D- (StickHub's /U1D+). Tried 2026-12-04: as pairs all 8 failed coupling and stayed open,
+# 2 -> 32 connections left; routed as plain nets they finish.
 
 
 def die(msg):
@@ -118,6 +131,13 @@ def hazardous_nets(proj: Path, rules: Rules, names: list) -> dict:
     out = {}
     try:
         import safety_class
+    except ModuleNotFoundError as exc:
+        if exc.name != "safety_class":             # something safety_class itself needs is missing: fail safe
+            return {n: f"safety setup cannot be loaded ({exc}): every net is protected" for n in names}
+        safety_class = None                        # no safety_class in this copy at all: only the class names count
+    except Exception as exc:                       # ImportError, SyntaxError under an older KiCad Python ...
+        return {n: f"safety setup cannot be loaded ({exc}): every net is protected" for n in names}
+    if safety_class is not None:
         try:
             data, _p, _n = safety_class.analyse(proj)
         except Exception as exc:
@@ -133,8 +153,6 @@ def hazardous_nets(proj: Path, rules: Rules, names: list) -> dict:
             if d.get("es") != "ES1":
                 for n in d.get("net_list") or []:
                     out[n] = f"in safety domain {d['name']} ({d.get('es') or 'no voltage given'})"
-    except ImportError:
-        pass
     for n in names:
         c = rules.class_of(n)
         if HAZARD_CLASS.search(c):
@@ -169,16 +187,35 @@ def find_cli():
     return find_kicad_cli()
 
 
+DRC_TIMEOUT_S = 300
+DRC_WHY = ""            # why the last drc() returned None (shown by drc_diff)
+
+
 def drc(pcb: Path) -> dict | None:
+    global DRC_WHY
+    DRC_WHY = ""
     cli = find_cli()
-    if not cli:
+    if not cli or not Path(cli).exists():
+        DRC_WHY = "kicad-cli not found"
         return None
     out = Path(tempfile.mkdtemp(prefix="bwdrc")) / "drc.json"
-    subprocess.run([cli, "pcb", "drc", "--format", "json", "--severity-all", "-o", str(out), str(pcb)],
-                   capture_output=True)
+    try:
+        r = subprocess.run([cli, "pcb", "drc", "--format", "json", "--severity-all", "-o", str(out), str(pcb)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=DRC_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(out.parent, ignore_errors=True)
+        DRC_WHY = f"kicad-cli did not finish in {DRC_TIMEOUT_S} s"
+        return None
+    except OSError as exc:
+        shutil.rmtree(out.parent, ignore_errors=True)
+        DRC_WHY = f"kicad-cli could not start ({exc})"
+        return None
     try:
         d = json.loads(out.read_text("utf-8-sig"))
     except (OSError, ValueError):
+        tail = " ".join((r.stderr or r.stdout or "").split())[-200:]
+        DRC_WHY = f"kicad-cli (exit {r.returncode}) wrote no result" + (f": {tail}" if tail else "")
         return None
     finally:
         shutil.rmtree(out.parent, ignore_errors=True)
@@ -199,7 +236,7 @@ def drc(pcb: Path) -> dict | None:
 
 def drc_diff(before, after) -> tuple:
     if not before or not after:
-        return ["drc: not run (kicad-cli not found)"], False
+        return [f"drc: not run ({DRC_WHY or 'kicad-cli not found'})"], False
     new = [after["errors"][k] for k in after["errors"] if k not in before["errors"]]
     fixed = [k for k in before["errors"] if k not in after["errors"]]
     same = len(after["errors"]) - len(new)
@@ -212,6 +249,28 @@ def drc_diff(before, after) -> tuple:
 
 
 # ------------------------------------------------------------------ board access
+def layer_id(b, name) -> int:
+    """KiCad's id for a layer name; an unknown name (F.cu, Top, F_Cu) is an error, never layer -1."""
+    lid = b.GetLayerID(str(name))
+    if lid < 0:
+        try:
+            known = [b.GetLayerName(i) for i in b.GetEnabledLayers().Seq()][:40]
+        except Exception:
+            known = ["F.Cu", "B.Cu", "In1.Cu ..."]
+        raise ValueError(f"no layer {name!r}; layers are: " + ", ".join(known) + " (names are case-sensitive)")
+    return lid
+
+
+def side_of(v) -> str:
+    """'F' or 'B' from a side value (F, B, front, back, top, bottom, F.Cu, B.Cu; any case); else an error."""
+    s = str(v).strip().lower()
+    if s in ("f", "front", "top", "f.cu"):
+        return "F"
+    if s in ("b", "back", "bottom", "b.cu"):
+        return "B"
+    raise ValueError(f"side must be F or B (got {v!r})")
+
+
 class Board:
     def __init__(self, pcb: Path):
         import pcbnew
@@ -274,7 +333,7 @@ class Board:
                 if not fnmatch.fnmatchcase(name, sel["net"]):
                     continue
             if "layer" in sel and k in ("track", "footprint", "pad", "zone"):
-                lid = self.b.GetLayerID(sel["layer"])
+                lid = layer_id(self.b, sel["layer"])
                 if not it.IsOnLayer(lid):
                     continue
             if "near" in sel and k != "net":
@@ -354,7 +413,7 @@ def op_move(bd: Board, a, ctx):
         elif "by" in a:
             p = fp.GetPosition()
             fp.SetPosition(bd.P(p.x / MM + a["by"][0], p.y / MM + a["by"][1]))
-        if "side" in a and (a["side"] == "B") != (fp.GetLayer() == pc.B_Cu):
+        if "side" in a and (side_of(a["side"]) == "B") != (fp.GetLayer() == pc.B_Cu):
             fp.Flip(fp.GetPosition(), pc.FLIP_DIRECTION_LEFT_RIGHT if hasattr(pc, "FLIP_DIRECTION_LEFT_RIGHT") else False)
         if "rot" in a:
             fp.SetOrientationDegrees(float(a["rot"]))
@@ -375,7 +434,7 @@ def op_set(bd: Board, a, ctx):
             if "width" in a and k == "track":
                 it.SetWidth(int(a["width"] * MM))
             if "layer" in a and k == "track":
-                it.SetLayer(bd.b.GetLayerID(a["layer"]))
+                it.SetLayer(layer_id(bd.b, a["layer"]))
             if "net" in a and k in ("track", "via"):
                 it.SetNet(bd.b.FindNet(a["net"]))
         out.append(f"set {len(items)} {items[0][0]}(s)")
@@ -411,7 +470,7 @@ def _corridor_check(bd: Board, proj: Path):
         if net not in cache:
             cache[net] = routing_plan.corridor_polys(bd.b, c)
         polys = cache[net]
-        lids = [bd.b.GetLayerID(n) for n in layers] if layers else list(polys)
+        lids = [layer_id(bd.b, n) for n in layers] if layers else list(polys)
         pads = [p for fp in bd.fps.values() for p in fp.Pads() if p.GetNetname() == net]
         for x, y in pts:
             pt = bd.P(x, y)
@@ -455,7 +514,7 @@ def op_add(bd: Board, a, ctx):
             tr.SetStart(bd.P(*t["from"]))
             tr.SetEnd(bd.P(*t["to"]))
             tr.SetWidth(int((t.get("width") or ctx["rules"](t.get("net", ""))["width"]) * MM))
-            tr.SetLayer(bd.b.GetLayerID(t.get("layer", "F.Cu")))
+            tr.SetLayer(layer_id(bd.b, t.get("layer", "F.Cu")))
             if net:
                 tr.SetNet(net)
             bd.b.Add(tr)
@@ -484,17 +543,32 @@ def op_delete(bd: Board, a, ctx):
     if isinstance(target, dict):
         if set(target) <= {"kind"}:
             raise ValueError("delete: a selector must say more than its kind")
-        victims = [it for k, it in bd.items(target) if k in ("track", "via", "zone")]
+        kind = target.get("kind", "footprint")
+        if kind not in ("track", "via", "zone", "footprint"):
+            raise ValueError("delete: kind is track, via, zone or footprint")
+        victims = [it for _k, it in bd.items(target)]
+        if kind == "track" and "net" in target and "layer" not in target:
+            # a net's tracks go with their vias (a via left alone is a stub on every layer)
+            victims += [it for _k, it in bd.items(dict(target, kind="via"))]
     else:
         ids = set(target)
-        victims = [t for t in list(bd.b.GetTracks()) + list(bd.b.Zones()) if uid(t) in ids]
+        victims = [t for t in list(bd.b.GetTracks()) + list(bd.b.Zones()) + list(bd.fps.values()) if uid(t) in ids]
         missing = ids - {uid(v) for v in victims}
         if missing:
             raise ValueError("delete: no item " + ", ".join(sorted(missing)))
+    kinds = {}
     for v in victims:
-        bd.b.Remove(v)
+        k = "footprint" if v.Type() == bd.pcbnew.PCB_FOOTPRINT_T else "via" if v.Type() == bd.pcbnew.PCB_VIA_T \
+            else "zone" if v.Type() == bd.pcbnew.PCB_ZONE_T else "track"
+        kinds[k] = kinds.get(k, 0) + 1
+        if k == "footprint":
+            bd.fps.pop(v.GetReference(), None)
+        # Delete, never Remove: Remove hands the item to Python, whose wrapper has no destructor; when it is
+        # collected SWIG's type table breaks and the next op gets bare SwigPyObjects ("not iterable")
+        bd.b.Delete(v)
     bd.changed = bd.copper_changed = True
-    return [f"delete: {len(victims)} item(s)"]
+    return [f"delete: {len(victims)} item(s)" + (" (" + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items()))
+                                                 + ")" if victims else "")]
 
 
 def op_netclass(bd: Board, a, ctx):
@@ -575,8 +649,15 @@ def op_rule(bd: Board, a, ctx):
         text = text[:m.start()].rstrip() + "\n" + text[end:].lstrip("\n")
     if "remove" not in r:
         body = r.get("text") or ""
-        if not body.strip().startswith("(rule"):
+        if not re.match(r'\(rule[\s"]', body.strip()):
             raise ValueError('rule.text must be a whole (rule "name" ...) block')
+        try:
+            whole = sexpr_block(body.strip(), 0) == len(body.strip())
+        except ValueError:
+            whole = False
+        if not whole:
+            raise ValueError("rule.text is not one balanced (rule ...) block (check the closing brackets); "
+                             "nothing was written")
         text = text.rstrip() + "\n\n" + body.strip() + "\n"
     ctx["dru_text"] = text
     if not ctx.get("dry"):
@@ -619,7 +700,7 @@ def op_place(bd: Board, a, ctx):
         raise ValueError(f"place: within must be more than 0 and at most 50 mm (got {within})")
     rots = q.get("rot", [0, 90, 180, 270])
     rots = rots if isinstance(rots, list) else [rots]
-    side = q.get("side", "F")
+    side = side_of(q.get("side", "F"))
     start = (fp.GetPosition(), fp.GetOrientationDegrees(), fp.GetLayer())
     try:
         return _place(bd, ctx, q, fp, target, within, rots, side)
@@ -660,8 +741,8 @@ def _place(bd: Board, ctx, q, fp, target, within, rots, side):
             copper.extend(o.Pads())
     tx, ty = target.GetPosition().x / MM, target.GetPosition().y / MM
     best = None
-    step = 0.05
     reach = within + 4.0
+    step = max(0.05, reach / 150)       # a wide search uses a coarser grid: at most about 90 000 spots, not millions
     n = int(reach / step)
     cand = []
     for i in range(-n, n + 1):
@@ -754,13 +835,27 @@ def op_route(bd: Board, a, ctx):
     if plan is not None and len(names) == 1:
         c = routing_plan.corridor_for(plan, names[0])
         layers = c.get("layers") or layers
+    # vias in pads only when the project says so (they need filled, capped vias at the fab); the same
+    # boardwright.json "engine": {"via_in_pad": true} the engine reads
+    try:
+        vip = bool((load_config(ctx["proj"]).get("engine") or {}).get("via_in_pad"))
+    except SetupError:
+        vip = False
+    # the whole op gets "seconds" (default 240): the MCP edit tool has 600 s for routing, DRC and the save
+    secs = min(max(float(a.get("seconds", 240)), 5.0), 480.0)
     router = bw_router.Router(bd.b, ctx["rules"], layers=layers, pitch_mm=float(a.get("grid", 0.1)),
-                              vias=bool(a.get("vias", True)), allowed=allowed)
-    failed = bool(refused)
+                              vias=bool(a.get("vias", True)), allowed=allowed, via_in_pad=vip,
+                              deadline=time.monotonic() + secs)
+    failed = list(refused)
     for n in names:
+        start = len(router.added)
         res = router.route_net(n, a.get("width"))
         if res.get("failed"):
-            failed = True
+            failed.append(n)
+            # a net is routed whole or not at all: its part-way copper goes again (it only freed space)
+            for t in router.added[start:]:
+                bd.b.Delete(t)
+            del router.added[start:]
             out.append(f"route {n}: FAILED {res['failed']}")
         elif res.get("already_connected"):
             out.append(f"route {n}: already connected")
@@ -775,7 +870,11 @@ def op_route(bd: Board, a, ctx):
              "end_y_mm": t.GetEnd().y / MM, "layer": bd.b.GetLayerName(t.GetLayer()),
              "width_mm": t.GetWidth() / MM, "net": t.GetNetname()}
             for t in router.added if t.Type() != bd.pcbnew.PCB_VIA_T]
-    ctx["failed"] = ctx.get("failed") or failed
+    if failed:
+        # the nets that routed are kept (the batch is not rolled back for these); the rest are listed
+        ctx["route_failed"] = ctx.get("route_failed", []) + failed
+        out.append(f"route: {len(names) + len(refused) - len(failed)} net(s) routed and kept; not routed: "
+                   + ", ".join(failed))
     return out
 
 
@@ -783,7 +882,34 @@ OPS = {"find": op_find, "move": op_move, "set": op_set, "add": op_add, "delete":
        "netclass": op_netclass, "rule": op_rule, "refill": op_refill, "place": op_place, "route": op_route}
 
 
+def _changes_board(argv) -> bool:
+    """True when these arguments would write the board (not --dry-run, not only find). Unreadable ops: False,
+    main() reports them."""
+    if "--dry-run" in argv:
+        return False
+    try:
+        raw = argv[1]
+        ops = json.loads(Path(raw[1:]).read_text("utf-8") if raw.startswith("@") else raw)
+    except (OSError, ValueError, IndexError):
+        return False
+    ops = ops if isinstance(ops, list) else [ops]
+    return any(isinstance(o, dict) and set(o) & set(OPS) != {"find"} for o in ops)
+
+
 def main(argv) -> int:
+    """Takes the edit lock when run directly (the MCP server and a hook-holding session already hold it)."""
+    if len(argv) >= 2 and _changes_board(argv):
+        import history
+        try:
+            with history.edit_lock(Path(argv[0]).resolve(), "bw_edit", snap=True):
+                return _main(argv)
+        except history.LockBusy as exc:
+            print("refused: " + str(exc))
+            return 1
+    return _main(argv)
+
+
+def _main(argv) -> int:
     if len(argv) < 2:
         print(__doc__)
         return 2
@@ -816,7 +942,12 @@ def main(argv) -> int:
     # the project files as they were: a failed batch puts them back (all or nothing)
     saved = {k: (files[k].read_bytes() if files[k].exists() else None) for k in ("pro", "dru")}
     before = None if read_only or dry or "--no-drc" in argv else drc(pcb)
-    bd = Board(pcb)
+    try:
+        bd = Board(pcb)
+    except Exception as exc:
+        print(f"could not open {pcb.name}: {type(exc).__name__}: {exc}. It may have been saved by a newer KiCad than "
+              "the one found here (the board's own version is on its first line, (version ...)); nothing was changed.")
+        return 2
     out, failed = [], False
     try:
         for o in ops:
@@ -831,7 +962,7 @@ def main(argv) -> int:
     finally:
         if ctx.get("tmp_pro"):
             shutil.rmtree(ctx["tmp_pro"].parent, ignore_errors=True)
-    failed = failed or ctx.get("failed", False)
+    part = bool(ctx.get("route_failed"))      # some nets did not route: the others are kept, the exit code says so
     if failed and not read_only and not dry:
         for k, data in saved.items():
             if data is None:
@@ -851,22 +982,28 @@ def main(argv) -> int:
         if ctx.get("segments"):
             out.append("segments for pcb_add_tracks: " + json.dumps(ctx["segments"]))
         print("\n".join(out))
-        return 1 if failed else 0
+        return 1 if failed or part else 0
     if bd.changed or ctx.get("refill"):
         if ctx.get("refill"):
             filler = bd.pcbnew.ZONE_FILLER(bd.b)
             filler.Fill(bd.b.Zones())
-        bd.b.Save(str(pcb))
+        save_board(bd.b, pcb)
         out.append(f"saved {pcb.name}")
     after = None if "--no-drc" in argv else drc(pcb)
     lines, new_errors = drc_diff(before, after) if after is not None or before is not None else (["drc: skipped"], False)
     out += lines
     print("\n".join(out)[:MAX_OUT])
-    return 1 if failed or new_errors else 0
+    return 1 if part or new_errors else 0
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import kicad_python  # under any Python: rerun with KiCad's own, which has pcbnew
     kicad_python.ensure(__file__)
-    sys.exit(main(sys.argv[1:]))
+    rc = main(sys.argv[1:])
+    # leave without Python's teardown: pcbnew's wrappers are freed there in any order, which prints SWIG
+    # "memory leak" lines and can crash after the board was saved (a successful save must exit by rc alone)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(rc)

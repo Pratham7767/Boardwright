@@ -10,6 +10,8 @@ What it does, in order (each step is skipped when it is already done):
   2. kicad-buddy   the live link to KiCad, pinned version, plus its KiCad-side plugin
   3. mcp-server-kicad   the schematic tools, pinned version, downloaded once so the
                         first Claude session does not wait for it
+  3b. Poppler (pdftoppm) lets Claude see datasheet pages as pictures (pin drawings,
+                        land patterns); Windows: winget, elsewhere the package manager
   4. KiCad API server   ticks Preferences > Plugins > Enable KiCad API server
                         (only while KiCad is closed; a backup of the file is kept)
   5. reports kicad-cli and the Claude Code sign-in, then runs doctor.py
@@ -131,6 +133,42 @@ def step_buddy(uv: str | None) -> None:
         note("kicad-buddy KiCad plugin", "ok" if rc == 0 else "FAIL", "" if rc == 0 else f"exit {rc}")
 
 
+POPPLER_WINGET = "oschwartz10612.Poppler"
+
+
+def step_poppler() -> None:
+    say("\n3b. Poppler (Claude reads datasheet pages as pictures)")
+    p = which("pdftoppm") or poppler_from_winget()
+    if p:
+        note("pdftoppm", "ok", p)
+        return
+    if not WIN:
+        hint = "brew install poppler" if sys.platform == "darwin" else "sudo apt install poppler-utils"
+        note("pdftoppm", "missing", hint)
+        return
+    if not which("winget"):
+        note("pdftoppm", "missing", f"install winget, then: winget install --id {POPPLER_WINGET} -e")
+        return
+    if ask(f"Install Poppler with winget ({POPPLER_WINGET}, about 20 MB; winget shows its licence first)?"):
+        run(["winget", "install", "--id", POPPLER_WINGET, "-e", "--source", "winget"], timeout=900)
+        p = which("pdftoppm") or poppler_from_winget()
+    note("pdftoppm", "ok" if p else ("missing" if CHECK else "FAIL"),
+         p or f"winget install --id {POPPLER_WINGET} -e (then restart KiCad so the chat sees it)")
+
+
+def poppler_from_winget() -> str | None:
+    """winget unpacks Poppler under its Packages folder; a fresh install is not on PATH until a restart."""
+    if not WIN:
+        return None
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "Microsoft" / "WinGet"
+    for d in (base / "Links", base / "Packages"):
+        if d.is_dir():
+            hits = sorted(d.glob("**/pdftoppm.exe")) if d.name == "Packages" else list(d.glob("pdftoppm.exe"))
+            if hits:
+                return str(hits[-1])
+    return None
+
+
 def step_mcp(uv: str | None) -> None:
     say("\n3. mcp-server-kicad (schematic tools)")
     uvx = which("uvx")
@@ -142,10 +180,11 @@ def step_mcp(uv: str | None) -> None:
         return
     if ask(f"Download {MCP_KICAD} now (about a minute, once)?"):
         t = time.time()
-        # stdin is closed, so the server starts, sees end of input and exits
-        rc = run([uvx, "--from", MCP_KICAD, "mcp-server-kicad-schematic"], timeout=600, quiet=True)
-        note("mcp-server-kicad", "ok" if rc in (0, 1) else "warn",
-             f"cached in {time.time() - t:.0f} s" if rc in (0, 1) else f"exit {rc}; uvx will retry on first use")
+        # python in the package's own environment: uv exits 0 only when the package was resolved and installed
+        # (the server itself also exits 1 on a closed stdin, which looked the same as a failed download)
+        rc = run([uvx, "--from", MCP_KICAD, "python", "-c", "pass"], timeout=600, quiet=True)
+        note("mcp-server-kicad", "ok" if rc == 0 else "warn",
+             f"cached in {time.time() - t:.0f} s" if rc == 0 else f"exit {rc} (offline?); uvx will retry on first use")
     else:
         note("mcp-server-kicad", "info", "will be fetched on first use")
 
@@ -238,6 +277,7 @@ def main() -> int:
     uv = step_uv()
     step_buddy(uv)
     step_mcp(uv)
+    step_poppler()
     step_kicad()
     step_claude()
     bad = [r for r in results if r[1] in ("FAIL", "missing")]

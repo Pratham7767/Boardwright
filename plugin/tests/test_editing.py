@@ -163,6 +163,95 @@ def test_history():
 
 
 # ------------------------------------------------------------------ 2. edit hooks
+def test_hook_fixes():
+    """H12 (PowerShell is guarded like Bash) and H13 (extra files in a project's scripts/ are allowed)."""
+    import edit_hooks
+    ps = {"command": "python scripts/bw_edit.py . @ops.json"}
+    check("hooks: PowerShell bw_edit.py @file counts as an edit", edit_hooks.is_edit("PowerShell", ps))
+    check("hooks: PowerShell history.py <restore> counts as an edit",
+          edit_hooks.is_edit("PowerShell", {"command": "python scripts/history.py . " + "rest" + "ore 3"}))
+    check("hooks: PowerShell with JSON ops counts as an edit",
+          edit_hooks.is_edit("PowerShell", {"command": 'python scripts/bw_edit.py . "{\"move\": \"C1\"}"'}))
+    check("hooks: a PowerShell look without ops is not an edit",
+          not edit_hooks.is_edit("PowerShell", {"command": "python scripts/bw_edit.py . --help"}))
+    tmp = Path(tempfile.mkdtemp(prefix="bw-scripts-"))
+    TMPS.append(tmp)
+    sd = tmp / "scripts"
+    sd.mkdir()
+    (tmp / "PROJECT.md").write_text("x", "utf-8")
+    shutil.copy2(SCRIPTS / "history.py", sd / "history.py")
+    cmd = "python scripts/history.py . list"
+    check("scripts check: identical shipped copy passes", edit_hooks.untrusted_script(tmp, cmd) == "")
+    (sd / "my_tool.py").write_text("print(1)\n", "utf-8")
+    (sd / "notes.json").write_text("{}", "utf-8")
+    check("scripts check: the user's own extra files do not block", edit_hooks.untrusted_script(tmp, cmd) == "",
+          edit_hooks.untrusted_script(tmp, cmd))
+    (sd / "json.py").write_text("x = 1\n", "utf-8")
+    why = edit_hooks.untrusted_script(tmp, cmd)
+    check("scripts check: a file named like a standard module is refused", "json.py" in why and "imported" in why, why)
+    (sd / "json.py").unlink()
+    (sd / "history.py").write_bytes((sd / "history.py").read_bytes() + b"\n# changed\n")
+    why = edit_hooks.untrusted_script(tmp, cmd)
+    check("scripts check: a stale shipped file is refused with the update command",
+          "history.py" in why and "--update-scripts" in why and "init_project.py" in why, why)
+    # --update-scripts: removes what an older plugin shipped and this one dropped, keeps the user's files
+    proj = tmp / "newproj"
+    code, out = run([PY, SCRIPTS / "init_project.py", proj])
+    check("init_project: new project", code == 0, out[-200:])
+    man = proj / "scripts" / ".boardwright-files.json"
+    check("init_project: writes the manifest of shipped scripts", man.is_file() and "history.py" in man.read_text("utf-8"))
+    (proj / "scripts" / "old_dropped.py").write_text("x = 1\n", "utf-8")
+    (proj / "scripts" / "my_tool.py").write_text("x = 2\n", "utf-8")
+    d = json.loads(man.read_text("utf-8"))
+    d["files"].append("old_dropped.py")
+    man.write_text(json.dumps(d), "utf-8")
+    code, out = run([PY, SCRIPTS / "init_project.py", proj, "--update-scripts"])
+    check("init_project --update-scripts: removes a file the plugin dropped",
+          code == 0 and not (proj / "scripts" / "old_dropped.py").exists() and "removed  scripts/old_dropped.py" in out, out[-300:])
+    check("init_project --update-scripts: leaves the user's own file", (proj / "scripts" / "my_tool.py").is_file())
+
+
+def test_secret_guard():
+    """The settings folder (keys, DigiKey login, chat settings) is closed to tools; project work is not."""
+    import edit_hooks
+    tmp = Path(tempfile.mkdtemp(prefix="bw-secret-"))
+    TMPS.append(tmp)
+    (tmp / "Boardwright" / "engine").mkdir(parents=True)
+    for n in ("digikey.json", "chat-settings.json", "fake.key", "engine/engine.json"):
+        (tmp / "Boardwright" / n).write_text("fake", "utf-8")
+    proj = tmp / "proj"
+    proj.mkdir()
+    old = os.environ.get("LOCALAPPDATA")
+    os.environ["LOCALAPPDATA"] = str(tmp)
+    try:
+        g = lambda tool, **inp: edit_hooks.plan_guard(proj, tool, inp)    # noqa: E731
+        sd = tmp / "Boardwright"
+        for tool, inp in (("Read", {"file_path": str(sd / "digikey.json")}),
+                          ("Read", {"file_path": str(sd / "fake.key")}),
+                          ("Grep", {"pattern": "x", "path": str(sd)}),
+                          ("Glob", {"pattern": "*.json", "path": str(sd)}),
+                          ("Glob", {"pattern": "**/digikey.json"}),
+                          ("Edit", {"file_path": str(sd / "chat-settings.json"), "new_string": "x"}),
+                          ("Bash", {"command": f'cat "{sd / "chat-settings.json"}"'}),
+                          ("PowerShell", {"command": "Get-Content $env:LOCALAPPDATA\\Boardwright\\fake.key"}),
+                          ("Bash", {"command": "type %LOCALAPPDATA%\\Boardwright\\*"}),
+                          ("Bash", {"command": f"grep -r token {sd}/"})):
+            check(f"secrets: {tool} {json.dumps(inp)[:70]} is refused", g(tool, **inp) != "", str(inp))
+        for tool, inp in (("Read", {"file_path": str(proj / "PROJECT.md")}),
+                          ("Read", {"file_path": str(sd / "engine" / "engine.json")}),
+                          ("Grep", {"pattern": "x", "path": str(proj)}),
+                          ("Glob", {"pattern": "**/*.kicad_pcb"}),
+                          ("Bash", {"command": "python scripts/run_gates.py . --no-export"}),
+                          ("Bash", {"command": "cat reports/digikey.md"}),
+                          ("Bash", {"command": f"ls {sd}"})):
+            check(f"secrets: {tool} {json.dumps(inp)[:70]} is allowed", g(tool, **inp) == "", g(tool, **inp))
+    finally:
+        if old is None:
+            os.environ.pop("LOCALAPPDATA", None)
+        else:
+            os.environ["LOCALAPPDATA"] = old
+
+
 def test_hooks():
     proj = fresh_copy("hooks")
     edit = {"tool_name": "Edit", "tool_input": {"file_path": str(proj / "x.kicad_pcb")}}
@@ -443,6 +532,8 @@ def main():
     try:
         test_history()
         test_hooks()
+        test_hook_fixes()
+        test_secret_guard()
         if k:
             for t in (test_bw_edit, test_router, test_place, test_plan, test_fab):
                 t(k)

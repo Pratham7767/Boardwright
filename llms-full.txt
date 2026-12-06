@@ -1,0 +1,1628 @@
+# Boardwright (full text)
+
+Packed from the repository by tools/make_llms_txt.py. Index: llms.txt.
+
+<!-- file: README.md -->
+<p align="center">
+  <img src="docs/img/banner.svg" alt="Boardwright" width="720">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Pratham7767/Boardwright/actions/workflows/checks.yml"><img src="https://github.com/Pratham7767/Boardwright/actions/workflows/checks.yml/badge.svg" alt="checks"></a>
+  <a href="https://github.com/Pratham7767/Boardwright/releases/latest"><img src="https://img.shields.io/github/v/release/Pratham7767/Boardwright?color=2f7d5a" alt="release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="license MIT"></a>
+  <img src="https://img.shields.io/badge/KiCad-9%20%7C%2010-314cb0" alt="KiCad 9 | 10">
+  <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="python 3.10+">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555" alt="Windows | Linux">
+  <img src="https://img.shields.io/badge/MCP-server-6b4fbb" alt="MCP server">
+</p>
+
+<p align="center">
+  <a href="docs/INSTALL.md">Install</a> ·
+  <a href="docs/FEATURES.md">Features</a> ·
+  <a href="docs/Boardwright-User-Guide.pdf">User guide</a> ·
+  <a href="docs/benchmark-engine.md">Benchmark</a> ·
+  <a href="https://github.com/Pratham7767/Boardwright/issues">Issues</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+**Boardwright helps you design a circuit board in KiCad by chatting with an AI.** You describe the board you want. The AI chooses the parts, draws the circuit, lays out the board and makes the files a factory needs to build it. At every stage Boardwright checks the work, and if a check fails the work stops until the problem is fixed.
+
+It is free and open source. It never orders, uploads or publishes anything for you.
+
+<p align="center">
+  <img src="docs/img/kicad-chat.png" alt="KiCad's PCB Editor with the Boardwright chat docked on the right, answering where the board stands" width="100%">
+</p>
+<p align="center"><sub>A real session: KiCad 10's PCB Editor with <a href="examples/usb-sensor-test">the example board</a>, and the Boardwright chat docked beside it, answering "Where does this board stand?"</sub></p>
+
+<p align="center">
+  <img src="docs/img/studio.png" alt="Boardwright Studio: readiness, stage chips, next steps and the live schematic" width="66%">
+  <img src="docs/img/board-3d.png" alt="The example board in 3D" width="32%">
+</p>
+<p align="center"><sub>Left: Boardwright Studio, one window with readiness, next steps and a schematic that refreshes when KiCad saves. Right: the example board, from a one-line idea to factory files.</sub></p>
+
+## What it does
+
+- **Eight gated stages** from an idea to factory files: spec, parts, power, schematic, layout, EMC, BOM, release.
+- **Checks you can trust**: KiCad's ERC and DRC at every stage, plus safety distances for mains boards, high-speed and impedance checks, EMC layout rules, factory limits and part lifecycle. No check can be switched off to make it pass.
+- **PCB style check**: odd angles, sharp corners, stair-steps and stubs, circled on a picture of the board.
+- **Boardwright Studio**: readiness, next steps, schematic, PCB and 3D views that refresh when you save, a printable case, firmware pins, share and download.
+- **A routing engine** that routes the board on your computer, without using tokens, and keeps only copper that passes the checks.
+- **Inside KiCad**: a chat button on the PCB Editor's toolbar, live edits you can watch, and undo for every step.
+- **Cheap models do the work, the strongest one checks it** before a stage counts.
+- **Claude or ChatGPT**: Claude Code or OpenAI's Codex CLI, in the terminal or the KiCad chat window. At a plan limit you choose: the other AI, [OmniRoute](docs/INSTALL.md#when-a-plans-limit-is-reached) (other providers, lower quality), or wait for the reset.
+- **An MCP server** with 17 tools, for Claude Code, Codex, Cursor, Claude Desktop or any other MCP client.
+
+<p align="center">
+  <img src="docs/img/stages.svg" alt="The eight stages, each ending in a gate" width="100%">
+</p>
+
+## Install
+
+On **Windows**, open PowerShell and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/Pratham7767/Boardwright/main/install/install.ps1 | iex
+```
+
+On **Linux**:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Pratham7767/Boardwright/main/install/install.sh | bash
+```
+
+The installer asks one question, installs whatever is missing (KiCad, Claude Code, the plugin, the routing engine) from official sources, and asks you to sign in. Last step, in KiCad: **Plugin and Content Manager → Install from File...** and pick the file the installer shows you.
+
+Using ChatGPT? Install [Codex CLI](docs/INSTALL.md#claude-or-chatgpt), sign in, and run `boardwright setup-codex`. Only want the tools for another MCP client?
+
+```bash
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
+```
+
+Want another AI tool (ChatGPT, Codex, Cursor) to learn Boardwright? Give it [llms.txt](llms.txt) (short index) or [llms-full.txt](llms-full.txt) (all docs, skills and MCP tools in one file).
+
+Everything else, including updating and removing: [docs/INSTALL.md](docs/INSTALL.md).
+
+## How to use it
+
+1. Make an empty folder for your board and open it in Claude Code, or open a board in KiCad and click the **Boardwright** button on the toolbar.
+2. Type `/boardwright:pcb-doctor` to check the setup.
+3. Type `/boardwright:pcb-new guided` and describe your board in a sentence or two.
+4. Answer the questions. Boardwright works through the eight stages and stops after each one to show you what it did.
+
+| Command | What it does |
+|---|---|
+| `/boardwright:pcb-run` | Continues where you left off |
+| `/boardwright:pcb-gates` | Runs every check and changes nothing |
+| `/boardwright:pcb-review` | Reviews a board you already have and writes a report |
+| `/boardwright:pcb-auto <idea>` | Designs a whole board with as few stops as possible |
+| `/boardwright:pcb-undo` | Lists the saved steps and goes back to one |
+| `/boardwright:pcb-plan` | For bigger boards: the AI proposes where tracks may run, and only you approve |
+| `/boardwright:pcb-diagnostics` | Optional private record of how the work went, and a token budget |
+
+When a choice is yours (guided or express, routing plan, approvals, diagnostics), Boardwright asks with buttons and you click.
+
+## The routing engine
+
+Before the AI routes anything, the engine runs two open-source routers, Freerouting and KiCadRoutingTools, on your computer in strict mode. It keeps only copper that passes KiCad's design-rule check and Boardwright's own size and plane checks, and leaves the rest for the AI.
+
+<p align="center">
+  <img src="docs/img/engine-before.png" alt="pic_programmer demo board before routing" width="45%">
+  <img src="docs/img/engine-after.png" alt="the same board after the routing engine" width="45%">
+</p>
+<p align="center"><sub>KiCad's pic_programmer demo board: tracks removed (left), then routed by the engine (right): 86 of 86 connections, no new design-rule errors.</sub></p>
+
+On seven KiCad demo boards ([benchmark](docs/benchmark-engine.md)), 2- and 4-layer boards come out 89-100 % routed; 6- to 10-layer boards and boards with dense BGA parts about half. Fast signals and mains nets are left for you unless you ask.
+
+## What it checks
+
+- **Wiring and spacing**: KiCad's own ERC and DRC, at every stage.
+- **Mains safety**: the creepage and clearance the safety standard asks for, enforced as KiCad rules and measured a second way; fuse, safety capacitors and discharge time.
+- **EMC**: common layout mistakes that make a board noisy, and the frequencies to test first.
+- **Fast signals**: track lengths, layer changes and estimated impedance for USB and other fast links.
+- **Power**: capacitors near every chip.
+- **Factory limits**: JLCPCB, PCBWay, OSH Park and Eurocircuits, each value with its source page and date.
+- **Parts**: out-of-date factory files and discontinued parts (LCSC) fail the release.
+
+## Undo, privacy, budget
+
+- **Undo**: every edit is saved as a step; `/boardwright:pcb-undo` goes back, and saves the current state first. Only one session edits a board at a time.
+- **Diagnostics** are off unless you turn them on, kept in your project folder, and sent only if you type `/boardwright:pcb-diagnostics on and send`. [Privacy](docs/PRIVACY.md).
+- **Token budget**: put `"budget": {"tokens": 2000000}` (or `"usd": 20`) in `boardwright.json`. You are warned from 80 %, and at 100 % the AI stops and asks.
+- **Security**: a project someone sends you cannot run code by opening it. [SECURITY.md](SECURITY.md).
+
+## Important limits
+
+- **Boardwright does not make a board safe or certified.** Its reports help a qualified person check the design; they are not a safety certificate or a lab test.
+- **Mains boards can kill.** A qualified person must check them before they are switched on.
+- Some numbers, such as safety distances, come from published summaries of the standards; the reports say so.
+- Interference and many safety properties can only be measured on a real board.
+- Boardwright never sees your passwords or keys. Signing in is done by the AI tool itself.
+
+## More
+
+- [Install guide](docs/INSTALL.md) · [Everything that is built](docs/FEATURES.md) · [Glossary](docs/GLOSSARY.md) · [Roadmap](docs/ROADMAP.md)
+- [How the pipeline works](plugin/README.md) · [The KiCad chat button](kicad-addon/README.md) · [All documents](docs/README.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Other projects used](THIRD_PARTY.md) · [Changelog](CHANGELOG.md)
+
+## Licence
+
+MIT, free to use and change. See [LICENSE](LICENSE).
+
+<!-- file: docs/FEATURES.md -->
+# Boardwright: what is built
+
+Every feature below has code behind it; each line names the file. "Script" means a file in `plugin/scripts/`. Version 0.8.0. Things that are only planned are listed at the end.
+
+## 1. The eight-stage pipeline
+
+The stages and their order are in `plugin/scripts/pipeline.json`; `plan.py` reads it. A gate can only be passed with evidence (a file, a gate row, a count), never by Claude marking it done.
+
+| Stage | What happens | Gate |
+|---|---|---|
+| 1 Spec | Interview, then `reports/01-spec.md`; the user confirms every requirement and assumption. Hazardous boards also fill the `safety` section. | Every requirement has a value and a source (checked by the model and the user). |
+| 2 Parts | Parts chosen, datasheets downloaded and indexed, each read by a `datasheet-reader` helper; quick stock check; pin tables checked against symbols and footprints; second look by `gate-reviewer`. | `02-parts.md` says PASS, with the datasheets on disk. |
+| 3 Power budget | Power tree, worst-case current, headroom (20 % per rail) and junction temperature. | `03-power.md` says PASS. |
+| 4 Schematic | Project created, schematic drawn, then `sch_check.py`, ERC and (mains boards) `mains_check.py`. | 0 errors in each. |
+| 5 Layout | Rules, outline, placement (measured and reviewed by the user), routing, pours; DRC, high-speed, impedance, PDN and safety checks; a deliberate violation proves the rules work. | `05-layout.md` says PASS. |
+| 6 EMC and signal integrity | Geometry, rules R1-R5, harmonic plan, optional simulation export; findings rated CRITICAL to LOW. | No CRITICAL finding. |
+| 7 BOM | BOM export, stock lookups by helpers, the user's hand check, assembly files, lifecycle, parts register. | `07-bom.md` says PASS. |
+| 8 Release | All gates again, then Gerbers, drill, placement, BOM, schematic PDF, JLCPCB files into `fab/`; pre-compliance pack; the user goes through a checklist. Nothing is ordered or sent. | Every gate passes before any file is written. |
+
+- **Planner** (`plan.py`): what can run now, what can run together, what waits on the user, failed gates and where to go back to, and steps reopened because a design file changed since their evidence.
+- **Status** (`status.py`): up to 25 lines on where the project stands, shown at every session start (`session_start.py`).
+- **New project** (`init_project.py`): PROJECT.md, CLAUDE.md, AGENTS.md (for Codex, OpenCode and similar), boardwright.json and the gate scripts; never overwrites a file.
+- **Modes and entry points** (skill text): Guided or Express; start from an idea, from an existing schematic, or review only.
+- **llms.txt** (`tools/make_llms_txt.py`): `llms.txt` (index) and `llms-full.txt` (README, features, install guide, skills and MCP tools packed in one file) for any AI tool; `--check` fails when they are out of date.
+
+## 2. Checks
+
+- **Rule guard** (`run_gates.py:rule_guard`): net classes used by custom rules exist and match nets.
+- **ERC and DRC** with schematic parity (`run_gates.py`), and **DRC after zone refill** on a copy.
+- **Net class sizes** (`engine_kicad.py:cmd_audit`): copper narrower than its class, or a via in a pad.
+- **Fab files up to date** (`run_gates.py:fab_up_to_date`).
+- **Schematic checks S1-S9** (`sch_check.py`): fields, datasheets on disk, pins against pads, single-pin nets, power sources, decoupling, references, shorted parts, near-duplicate net names.
+- **PCB style** (`pcb_style.py`, MCP `check` kind `style`): odd-angle tracks, corners under 90 degrees, stair-stepping, short stubs; `reports/pcb-style.svg` circles each one. Warnings only (`--strict` exits 1).
+- **Block checks B0-B7** (`block_check.py`): decoupling distance, protection near connectors, crystal load, I2C pull-ups, track width against current, BOM against placement, paste layers.
+- **Safety** (`safety_class.py`, `mains_check.py`, `barrier_check.py`, `creepage_rules.py`, `spacing.py`): energy classes per IEC 62368-1, seven mains topology rules, isolation distance, required creepage and clearance written as KiCad rules (IEC 60664-1).
+- **High speed** (`hs_rules.py`, `impedance_check.py`): pair skew, length, vias, ground vias at layer changes; impedance per net class.
+- **Power delivery** (`pdn_check.py`): target impedance against the capacitor bank.
+- **EMC** (`emc_geometry.py`, `emc_rules.py`, `emc_harmonics.py`): loop areas, edges, gaps under tracks, missing ground vias, unfiltered cable ports, harmonics against FCC/CISPR bands.
+- **Parts** (`lifecycle_check.py`, `parts_register.py`): LCSC lifecycle (end-of-life fails), register of safety-critical parts.
+- **Factory limits** (`fab_rules.py`): JLCPCB, PCBWay, OSH Park and Eurocircuits minimums, each with its source page and date; never loosens the board's own limits.
+- **Setup and self checks** (`doctor.py`, `selftest.py`).
+- No check can be skipped or downgraded by an option (`run_gates.py`, `sch_check.py`).
+
+## 3. Board edits and safety
+
+- **One-call edits** (`bw_edit.py`): find, move, set, add track or via, delete, net class, rule, refill, place, route; the reply is the DRC difference; a failed step saves nothing.
+- **Placement** (`bw_edit.py:op_place`) and a **simple grid router** (`bw_router.py`): 400 k search states, a time limit (`"seconds"`, default 240) and an honest "gave up" message; vias kept out of via keep-outs and the net's own SMD pads unless `engine.via_in_pad`.
+- **Refusals** (`bw_edit.py`): mains and hazardous nets, nets without a stated voltage, high-speed pairs and fast interfaces (USB, HDMI, Ethernet, PCIe, LVDS, MIPI, DDR) are not routed automatically.
+- **One editor at a time** (`history.py` lock, taken by the hooks and the MCP server).
+- **History and undo** (`history.py`): every edit is a step on a hidden git ref; restore is the user's (`/boardwright:pcb-undo`).
+- **Routing plan mode** (`routing_plan.py`): Claude proposes corridors, the designer approves them; unapproved nets are refused.
+- **The user's own decisions** (routing-plan approval, diagnostics consent, undo) have no tool; the hooks record what the user typed or clicked and refuse attempts to change them (`edit_hooks.py`).
+
+## 4. Routing engine
+
+- **Routers** (`engine.py`): KiCadRoutingTools 0.24.1 in strict mode (never lowers a clearance or size) and Freerouting 2.6.0, both pinned by checksum and installed by `setup_engine.ps1` / `.sh` or `boardwright setup-engine`.
+- **Three variants side by side** (KiCadRoutingTools first, Freerouting first, planned); the one with the fewest open connections is kept. Boards above 1000 open connections use plane repair then Freerouting rounds.
+- **Every stage checked by KiCad's DRC**; a net whose new copper adds an error is dropped and the rest kept. Extra audits KiCad does not do: track and via sizes against each net's class and custom rules, no tracks on another net's plane, moved nets checked too.
+- **The designer's planes are kept whole**, whatever layer type KiCad exports them as.
+- **Plane repair** joins GND and power pins to their pours with short taps and vias.
+- **Differential pairs** (with `--allow-fast`): routed coupled or not at all.
+- **Fast and hazardous nets** are left out by default; already-finished nets are locked.
+- **No new vias in pads** unless the design already uses them.
+- **Reports** `reports/engine.json` / `.md`, a history step, the leftovers listed for Claude.
+- **Experiments, off by default**: `BOARDWRIGHT_FANOUT=1` (fan-out of ball and land grid parts), `BOARDWRIGHT_DRC_CUT=1` (local repair instead of dropping a net). Measurement switches are listed in `docs/benchmark-engine.md`.
+- Measured on seven KiCad demo boards in `docs/benchmark-engine.md`: 2- and 4-layer boards 89-100 % routed, 6-10 layer and BGA boards about 50-60 %, 0 new DRC errors.
+
+## 5. MCP server
+
+`boardwright-mcp` (or `plugin/scripts/bw_mcp.py`): standard library only, 17 tools: **status, check, find, edit, place, route, history, plan, fab, lifecycle, diagnostics, engine, setup, digest, export, guide, read**. Write tools take the edit lock and save a history step. Answers are short text, failures only.
+
+## 6. Slash commands and helpers
+
+- `/boardwright:pcb-new`, `pcb-run`, `pcb-auto`, `pcb-gates`, `pcb-review`, `pcb-doctor`, `pcb-undo`, `pcb-plan`, `pcb-diagnostics`, `pcb-retro`, plus the main `boardwright` skill (`plugin/skills/`).
+- Helper agents (`plugin/agents/`): `datasheet-reader`, `part-scout`, `pcb-mechanic` on cheaper models; `gate-reviewer` on the strongest model checks each stage's work.
+
+## 7. KiCad add-on and chat window (`kicad-addon/`)
+
+- A toolbar button in the PCB Editor opens a chat window docked to the editor, driving the user's own Claude Code.
+- Permission cards (Allow, Always allow, Deny), mode and model menus, stage chips, suggestions, day and night themes.
+- Loads KiCad's editing tools only when needed (35-40 % fewer tokens on the example board, `tools/bench/mcp_savings.py`).
+- Setup checks with install buttons for the plugin, helpers and routing engine; sign-in is Claude Code's own.
+- **Studio live preview** (`bw_studio.py`): schematic and PCB views refresh about 1.5 s after KiCad saves (autosave and backup files ignored, not during a job); a Live preview switch, remembered.
+- Chat answers render **bold**; the failed-tools warning names only Boardwright's servers.
+- Feedback button: text and a redacted report to the clipboard, a GitHub issue page opened; nothing posted by the add-on.
+
+- **Claude or ChatGPT** (`bw_core.py:CodexSession`, `codex_argv`): the chat runs Claude Code or OpenAI's Codex CLI; with Codex the Ask and Plan modes are read-only (sandbox, and `BOARDWRIGHT_MCP_READONLY` makes the MCP server refuse board changes).
+- **At a plan limit** (`bw_chat.py:offer_limit_choice`): the user chooses the other AI, OmniRoute (lower quality, warned), or waiting for the reset; OmniRoute's key stays in the user's own settings folder.
+
+## 8. Exports
+
+Gerbers, drill, placement, BOM, schematic PDF, JLCPCB BOM and placement files (`run_gates.py`), simulation files IPC-2581/ODB++/STEP (`sim_export.py`), pre-compliance pack (`precompliance_pack.py`), parts register, datasheet index. Files are written only when every gate passes, and nothing is sent or ordered.
+
+## 9. Install and packaging
+
+- Windows and Linux installers (`install/install.ps1`, `install/install.sh`): ask before each change, install what is missing from official sources.
+- pip/uvx package (`pyproject.toml`): `boardwright-mcp` and `boardwright setup-engine | setup-codex | setup-omniroute | new | doctor | path`.
+- KiCad add-on zip (`kicad-addon/build.py`), Claude Code plugin marketplace (`.claude-plugin/marketplace.json`).
+- CI on Windows and Ubuntu (`.github/workflows/checks.yml`), release workflow (`release.yml`), `tools/check_all.py`.
+
+## 10. Budget, diagnostics and feedback
+
+- **Token budget** (`diagnostics.py:budget_line`): `"budget": {"tokens": N, "usd": X}` in `boardwright.json`. Use is counted on this computer (numbers only), shown at session start and from 80 % at each prompt; at 100 % Claude finishes the step and asks before doing more.
+- **Diagnostics, off by default** (`diagnostics.py`): with the user's consent, a local record of token use and cost, tool errors, failed gates and (if allowed) prompts, with keys, e-mail addresses and user names removed. Report, export as a zip, delete.
+- **Opt-in sending**: only when the user typed `/boardwright:pcb-diagnostics on ... send` and the plugin has a report address (`diagnostics.json` `endpoint`, https only). The report and the routing engine's results go at most once a day; prompt text only if prompts are on.
+- The only other network use: LCSC lifecycle lookups (the part number only) and the installers' pinned downloads.
+
+## 11. Benchmarks and developer tools
+
+`tools/bench/engine_bench.py` (routing engine on KiCad demo boards), `tools/bench/bench.py` (headless Claude Code editing tasks), `tools/bench/mcp_savings.py`, `tools/check_all.py`, and 12 test files in `plugin/tests/`.
+
+## Not built yet
+
+Circuit and field simulation (only the export to outside tools), near-field scan import, stock checks for suppliers other than LCSC, 3-D clearance and inner-layer safety rules, safety tables checked against the purchased standards, macOS testing, a routing engine for Linux on ARM, script checks of the power budget and pin tables (model work today), a listing in KiCad's add-on store.
+
+<!-- file: docs/INSTALL.md -->
+# Install guide
+
+Setting up a new computer takes 15 to 30 minutes, mostly downloads. You can stop and start again at any point: each step checks first and skips what is already done.
+
+## What gets installed
+
+| Program | What it is for |
+|---|---|
+| KiCad 9 or 10 | The program you design the board in |
+| Claude Code | Does the design work. Needs a paid Claude plan or an Anthropic API account. |
+| Python 3.10 or newer | Runs Boardwright's checks |
+| Git | Claude Code needs it on Windows |
+| uv, kicad-buddy, mcp-server-kicad | Small helper tools that let Claude work inside KiCad |
+| Routing engine: Freerouting 2.6.0, a Java 25 runtime for it, KiCadRoutingTools 0.24.1 | Routes the board before Claude does, on your computer, without using tokens. About 150 MB, in your user folder only. Optional, but without it Claude routes every track itself. |
+
+Everything comes from its official source.
+
+## The easy way: the installer
+
+### Windows
+
+1. Open **PowerShell**: press the Start button and type PowerShell.
+2. Paste this line and press Enter:
+
+```powershell
+irm https://raw.githubusercontent.com/Pratham7767/Boardwright/main/install/install.ps1 | iex
+```
+
+### Linux
+
+Open a terminal, paste this line and press Enter:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Pratham7767/Boardwright/main/install/install.sh | bash
+```
+
+Works on Ubuntu 22.04 and 24.04, and other distributions that install KiCad 9 or 10 as a normal package. Two cases don't work: KiCad installed as a Flatpak, and Ubuntu 20.04, which is too old.
+
+### What happens next
+
+The installer asks **Set up everything? [Y/n]**. Press Enter. It then:
+
+1. installs KiCad, Python, Git and Claude Code if they are missing;
+2. adds the Boardwright plugin to Claude Code;
+3. installs the helper tools and turns on KiCad's API setting, which lets Claude talk to KiCad;
+4. installs the routing engine into your user folder (`%LOCALAPPDATA%\Boardwright\engine` on Windows, `~/.local/share/boardwright/engine` on Linux). Every file is checked against its published checksum before it is used;
+5. prepares the KiCad chat button and shows you where the file is;
+6. opens your browser so you can sign in to Claude.
+
+At the end it lists anything left for you to do.
+
+### Last step: the KiCad chat button
+
+KiCad installs add-ons itself, so this step is yours:
+
+1. Open KiCad.
+2. Click **Plugin and Content Manager**, then **Install from File...**.
+3. Pick `boardwright-kicad.zip`, the file the installer showed you, and close the window.
+4. Restart KiCad. Open a board in the PCB Editor: a speech-bubble button appears on the toolbar.
+
+### If the repository is private
+
+If someone shared Boardwright with you before it was public, the one-line install won't work. Use these instead:
+
+```powershell
+git clone https://github.com/Pratham7767/Boardwright.git
+cd Boardwright
+powershell -ExecutionPolicy Bypass -File install\install.ps1
+```
+
+## Using it from another MCP client (Cursor, Claude Desktop, VS Code and others)
+
+Boardwright's checks and board edits are also an MCP server you can install on its own. It needs Python 3.10+ and [uv](https://docs.astral.sh/uv/); it has no other dependencies.
+
+```bash
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
+```
+
+Register that command with your MCP client as a stdio server. For Claude Code:
+
+```bash
+claude mcp add boardwright -- uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
+```
+
+The same package has a helper command:
+
+```bash
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright setup-engine
+```
+
+`boardwright setup-engine` installs the routing engine, `boardwright new <folder>` starts a project, `boardwright doctor` checks the setup. The release page also has the package as a `.whl` file: `pip install boardwright-0.8.0-py3-none-any.whl`.
+
+Without Claude Code you get the 17 tools (status, check, edit, route, engine, export and the rest) but not the slash commands, the hooks that guard your own decisions, or the helper agents.
+
+## Claude or ChatGPT
+
+Boardwright works with **Claude** (Claude Code) and with **ChatGPT** (OpenAI's Codex CLI, signed in with your ChatGPT plan or an OpenAI API key). Use either, or both.
+
+**In the KiCad chat window:** menu (⋯) → **AI** → *Claude* or *ChatGPT (Codex CLI)*. Switching starts a new chat. Codex cannot ask before each change, so with ChatGPT the chat's *Ask before edits* and *Plan only* modes are read-only (it can look, check and explain, but Boardwright refuses board changes), and *Auto-accept file edits* lets it change files and run commands in the project folder without asking. The chat window starts Codex with Boardwright's tools only: your own Codex settings and other MCP servers are left out, and a project's own `.codex` settings make the window ask first.
+
+**In a terminal:** install Codex CLI and sign in, then register Boardwright's tools with it once:
+
+```bash
+npm install -g @openai/codex
+```
+```bash
+codex login
+```
+```bash
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright setup-codex
+```
+
+Then run `codex` in a Boardwright project folder. Codex reads the project's `AGENTS.md`, which holds the same rules the Claude skills follow.
+
+### When a plan's limit is reached
+
+The chat window stops and asks; it never switches by itself:
+
+- **Switch to the other AI** (Claude ↔ ChatGPT), if it is set up. This starts a new chat.
+- **Use OmniRoute**, a gateway on your own computer that passes the chat to other AI providers you connect. Answers may be of lower quality, and those providers' terms and prices apply.
+- **Wait for the limit to reset** and send again; the chat stays as it is.
+
+To set up OmniRoute: menu → AI → *Through OmniRoute*, or run `boardwright setup-omniroute`. It installs a private Node.js (checked against its published checksum) and OmniRoute (a pinned npm version) and starts it on `http://127.0.0.1:20128`. Connect providers and create a key in its dashboard; the chat window asks for that key once and keeps it, as plain text, only in your own settings folder (menu → AI → *Forget my OmniRoute key* removes it). With OmniRoute your own Anthropic or OpenAI key is never passed to it.
+
+## The routing engine on its own
+
+If you skipped it during the install, or it did not finish, run it again at any time. It keeps what is already there and correct.
+
+```powershell
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright setup-engine
+```
+
+What it routes well: 2- and 4-layer boards come out 89-100 % routed, with no new design-rule errors. Boards with 6 or more layers, or dense BGA parts, come out about half routed; Claude or you finish the rest. Fast signals (USB, Ethernet, differential pairs) and mains nets are left for you unless you ask. Measurements: [benchmark-engine.md](benchmark-engine.md).
+
+## Check that it works
+
+Open any folder in Claude Code and type:
+
+```
+/boardwright:pcb-doctor
+```
+
+It lists anything missing and how to fix it.
+
+## Your first board
+
+1. Make an empty folder, for example `Documents\boards\my-first-board`.
+2. Open it in Claude Code. In a terminal, go to the folder and type `claude`. In VS Code, use File → Open Folder and open the Claude panel.
+3. Type `/boardwright:pcb-new guided` and describe your board, for example: *"A USB-C powered board with a temperature sensor and an LED, about 30 x 40 mm."*
+4. Answer the questions. Keep KiCad open when Claude reaches the layout stage: you will see the parts and tracks appear.
+
+## Updating
+
+Run the installer again. Or type these two commands:
+
+```bash
+claude plugin marketplace update boardwright
+```
+```bash
+claude plugin update boardwright@boardwright
+```
+
+Then restart Claude Code. To update the KiCad chat button, install the new zip file the same way as before and restart KiCad.
+
+## Removing it
+
+```bash
+claude plugin uninstall boardwright@boardwright
+```
+```bash
+claude plugin marketplace remove boardwright
+```
+
+For the KiCad chat button: **Plugin and Content Manager → Installed → Boardwright → Uninstall**. Your board folders are never touched.
+
+The installer also set up a few helpers. Remove them only if no other project uses them:
+
+- The live link to KiCad (kicad-buddy), which the installer put in with uv:
+
+```bash
+uv tool uninstall kicad-buddy
+```
+
+  If you set it up by some other route, remove it the same way you installed it. The companion plugin it added inside KiCad is small and can stay.
+- The setting "Enable KiCad API server" in KiCad's Preferences → Plugins can stay on. Other tools use it too.
+- The chat button unpacks its own copy of the plugin the first time it runs. Delete that folder to get the space back:
+  - Windows: `%LOCALAPPDATA%\Boardwright`
+  - Linux and macOS: `~/.cache/Boardwright`
+- The routing engine (about 150 MB): delete `%LOCALAPPDATA%\Boardwright\engine` on Windows or `~/.local/share/boardwright/engine` on Linux.
+
+## Installing by hand
+
+If you prefer not to use the installer:
+
+```bash
+claude plugin marketplace add Pratham7767/Boardwright
+claude plugin install boardwright@boardwright
+claude plugin list --json
+```
+
+The last command shows where the plugin is installed (`installPath`). Run the setup script from there:
+
+```bash
+python "<installPath>/scripts/setup.py"
+```
+
+Then sign in with `claude auth login`. Get the KiCad chat button from the **Releases** page of the repository.
+
+## Fixing problems
+
+| Problem | What to do |
+|---|---|
+| The chat button doesn't appear in KiCad | Restart KiCad once. Check **Preferences → Plugins → Enable KiCad API server** is ticked. |
+| Clicking the button does nothing | Look at the log file: `%TEMP%\boardwright_launcher.log` on Windows, `/tmp/boardwright_launcher.log` on Linux. |
+| "You've reached your limit" | Choose another model in the chat window's Model menu and send again. |
+| Claude can chat but can't see the board | Open the board in KiCad first, then run `/boardwright:pcb-doctor`. |
+| Typing `python` opens the Microsoft Store | Install Python from python.org and tick "Add python.exe to PATH". |
+| Linux: "no Python with wxPython found" | Run `sudo apt install python3-wxgtk4.0`. |
+| Linux: the button opens the wrong board | Open the board you want last, or install `wmctrl`. |
+| "The routing engine is not installed" | Run `boardwright setup-engine` (above), or the installer again. |
+| The engine stops with "close the board in KiCad first" | Close the board in KiCad while the engine runs; it writes the board file itself. |
+| The engine run takes very long | Big boards take 30 minutes to a few hours. Keep the computer awake: if it sleeps, the run's time limits fire when it wakes and the result is cut short. |
+| Linux on ARM: the engine setup stops | No prebuilt router exists for ARM yet; the rest of Boardwright works. |
+
+Still stuck? Open an issue on GitHub and include the output of `/boardwright:pcb-doctor`.
+
+<!-- file: plugin/README.md -->
+# How the Boardwright pipeline works
+
+This folder is the Claude Code plugin: the part that does the design work and runs the checks. To install it, see the main [README](../README.md).
+
+**Status: 0.8.0.** Tested on Windows 11 and Ubuntu 24.04 with KiCad 10.0.8, on a mains power-supply board and a USB sensor board. Not affiliated with the KiCad project or Anthropic.
+
+## The idea
+
+Claude does the design work. Small Python programs check it. A stage only counts as done when its checks pass. If a check fails, Claude goes back, fixes the cause and runs the check again. It never switches a check off to make it pass.
+
+Each project folder keeps its own notes:
+
+| File or folder | What it holds |
+|---|---|
+| `PROJECT.md` | What the board must do, and every decision you made |
+| `boardwright.json` | Settings for the checks, such as the safety details of a mains board |
+| `reports/` | One report per stage, and the results of every check |
+| `datasheets/` | One datasheet per part |
+| `fab/` | The files for the factory |
+| `scripts/` | The check programs, copied into the project so they also run by hand |
+
+## Two ways to work
+
+- **Guided:** Claude asks questions in plain language, one topic at a time, and stops after each stage to explain what it did.
+- **Express:** Claude reads your spec and stops only when a check fails or a decision is yours.
+
+Both run the same checks.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/boardwright:pcb-doctor` | Checks that KiCad, Claude Code and the helper tools are ready |
+| `/boardwright:pcb-new` | Starts a new board |
+| `/boardwright:pcb-run` | Continues from the stage you are at |
+| `/boardwright:pcb-auto <idea>` | Designs a whole board with as few stops as possible |
+| `/boardwright:pcb-gates` | Runs every check and changes nothing |
+| `/boardwright:pcb-review` | Reviews an existing board and writes `reports/review.md` |
+| `/boardwright:pcb-retro` | Looks back at a finished board and suggests improvements to Boardwright |
+| `/boardwright:pcb-undo` | Lists the saved steps, compares two of them and goes back to one |
+| `/boardwright:pcb-plan` | Optional routing plan: `on`, `approve c1`, `reject c1`, `approve all`. Only you approve |
+| `/boardwright:pcb-diagnostics` | Optional record of how the work went: `on`, `on without prompts`, `off`, `status`, `report`, `export`, `delete`. Only you turn it on; nothing is sent by itself ([details](../docs/PRIVACY.md)) |
+
+Commands only run read-only checks without asking. Anything that changes your design asks you first.
+
+Each command picks its own model. `pcb-run`, `pcb-auto`, `pcb-new`, `pcb-plan` and `pcb-retro` use Sonnet. `pcb-gates`, `pcb-doctor` and `pcb-undo` use Haiku; `pcb-diagnostics` uses Sonnet. `pcb-review` uses Opus.
+
+## Helpers
+
+The main session runs on Sonnet through the commands. For long, routine jobs Claude hands work to helpers that run on cheaper models. A stronger helper checks the work:
+
+| Helper | Model | Job |
+|---|---|---|
+| `datasheet-reader` | cheaper | Reads one datasheet and lists the pins and limits, with page numbers |
+| `part-scout` | cheaper | Looks up stock, price and lifecycle for a batch of parts |
+| `pcb-mechanic` | cheaper | Draws tracks Claude has already planned, and reruns checks |
+| `gate-reviewer` | Opus | Gives a second opinion on stages 2, 4, 5, 6, 7 and 8 of every board |
+
+The idea: cheap models do the work, and the strongest model checks it. At stage 4 the reviewer looks at the schematic. At stage 7 it looks at every flagged, unverified or failing line of the parts list, and three more at random. Put `"reviewer": false` in `boardwright.json` to turn it off. It then still runs on boards with dangerous or fast nets.
+
+Design decisions are never handed to a helper.
+
+## The checks
+
+You can run any check by hand from the project folder. Each prints a short result and writes the full detail to `reports/`.
+
+**Every board**
+
+| Command | What it checks |
+|---|---|
+| `python scripts/run_gates.py . --no-export` | KiCad's wiring check (ERC) and layout check (DRC), and that the spacing rules really apply to the right nets |
+| `python scripts/sch_check.py .` | The circuit drawing: part details, pin numbers, unconnected pins, decoupling capacitors |
+| `python scripts/status.py .` | Where the project is |
+| `python scripts/plan.py .` | What to do next |
+| `python scripts/doctor.py .` | That the setup is complete |
+| `python scripts/fab_rules.py . list` | The limits of the chosen factory. `check` lists conflicts with your board and changes nothing. `write [--fab NAME]` adds a marked section to the `.kicad_dru` that never loosens the board's own settings |
+| `python scripts/lifecycle_check.py .` | Whether each part with an LCSC number is still sold |
+
+**Editing and history**
+
+| Command | What it does |
+|---|---|
+| `python scripts/bw_edit.py . @ops.json` | Edits the board in one call. The ops are JSON in a file (`@file`); JSON typed on the command line breaks in Windows PowerShell, which strips its quotes. The ops are `find`, `move`, `set`, `add`, `delete`, `netclass`, `rule`, `refill`, `place` and `route`. It answers with the DRC difference: new, fixed and unchanged errors, and unconnected before and after. KiCad must not have the board open; otherwise Claude uses the live KiCad tools |
+| `python scripts/history.py . list` | Lists the saved steps. `diff` compares two. `restore` goes back to one. It saves the current state first, and refuses while KiCad has the file open |
+| `python scripts/history.py . stage-commit N "name"` | Commits only the design files and `reports/` after stage N passes |
+| `python scripts/routing_plan.py . verify` | Checks that nothing is routed outside a corridor you approved |
+
+Snapshots are kept on a hidden git ref (`refs/boardwright/steps`), or in `.boardwright/history.git` when the folder is not a git repository. Files are stored byte for byte.
+
+Only one session can edit a board at a time. A lock stops two Claude sessions (for example the KiCad chat window and a terminal) from editing together. The second session can still read. The lock frees at the end of the turn, or after 30 minutes idle.
+
+Two of the ops need a note:
+
+- `place` puts a part within a given distance of a pin. It avoids other parts' courtyards and other nets' copper.
+- `route` is a simple grid router. It uses the net class width and clearance, 45 and 90 degree turns, and vias. It refuses mains, hazardous and fast nets: safety domains above ES1, fast pairs, and net classes named like USB, HDMI, Ethernet, PCIe, LVDS, MIPI, DDR, HV or mains. Those are routed by hand.
+
+**Routing plan (optional, off by default).** On bigger boards Claude asks with buttons whether you want it (or type `/boardwright:pcb-plan on`). Approving routes is also a click: Claude lists the corridors as tick boxes. Claude proposes corridors, writes them to `reports/routing-plan.md` and draws them on KiCad's User.4 layer. Only you approve, by typing `/boardwright:pcb-plan approve c1` (or `reject`, or `approve all`). A hook records your approval from what you typed, so Claude cannot approve its own plan. Nothing is routed outside an approved corridor. This is suggested for boards with 4 or more layers or more than about 60 nets.
+
+**Boards that plug into the wall**
+
+| Command | What it checks |
+|---|---|
+| `python scripts/safety_class.py .` | Sorts every connection into dangerous or safe |
+| `python scripts/mains_check.py .` | Fuse first, correct safety capacitors, discharge time after unplugging |
+| `python scripts/creepage_rules.py . --write` | Works out the safe distances and adds them to KiCad's rules |
+| `python scripts/creepage_rules.py .` | Checks the distances twice, in two independent ways, and fails if they disagree |
+| `python scripts/parts_register.py .` | Lists the safety parts and their certificates |
+
+**Interference and fast signals**
+
+| Command | What it checks |
+|---|---|
+| `python scripts/emc_harmonics.py .` | Which frequencies each clock produces, and which to test first |
+| `python scripts/emc_rules.py .` | Layout mistakes that cause interference: tracks over gaps in the ground copper, missing ground vias, unprotected connectors |
+| `python scripts/hs_rules.py .` | Fast pairs such as USB: matching lengths and layer changes |
+| `python scripts/impedance_check.py .` | Estimated impedance of fast tracks |
+| `python scripts/pdn_check.py .` | Whether each power supply has enough capacitors near the chips |
+
+**Release**
+
+| Command | What it does |
+|---|---|
+| `python scripts/run_gates.py .` | Runs the checks, then makes the factory files in `fab/` |
+| `python scripts/precompliance_pack.py .` | Puts every result into one document for the person who signs off and the test lab |
+| `python scripts/sim_export.py .` | Exports the board for professional analysis tools such as HyperLynx or CST |
+
+Factory profiles exist for JLCPCB, PCBWay, OSH Park (2-layer service) and Eurocircuits. They were read from each factory's own pages on 2026-11-16, and each value has its page and date. A value the factory does not publish is "unverified". Most of Eurocircuits' track, gap and ring limits are unverified, because its table is an image. Choose the factory with `"fab"` in `boardwright.json` (the default is `jlcpcb`).
+
+The release check "Fab files up to date" fails when any file in `fab/` is older than the board or schematic.
+
+The lifecycle check reads LCSC's public product data. It needs no key, makes one request a second and keeps answers for 7 days. A discontinued part fails. A part LCSC flags but does not list as discontinued is shown as "nrnd (check)" for a person to confirm. A part with no LCSC number is "unverified", with links. This is the seller's status, not the manufacturer's.
+
+The checks that read the board need the Python that comes with KiCad. They find it and restart under it by themselves, so plain `python` works.
+
+Every check ends with a code: 0 means passed, 1 means a check failed, 2 means something is missing in the setup.
+
+## Where the design rules come from
+
+The rules Claude follows are in `skills/boardwright/references/`. Each rule names its source: manufacturers' application notes, published design guides and KiCad's documentation. Safety distances come from published summaries of IEC 60664-1 and IEC 62368-1. They are marked "secondary source" until someone checks them against the official standard.
+
+## Using Boardwright with other AI agents
+
+The checks are plain Python programs, so other AI coding agents (Codex, OpenCode, Grok and others) can run them too. Every stage can be resumed from the files (`status.py` and `plan.py`) by any session or agent.
+
+- **`AGENTS.md`:** every new project folder gets this file. It holds the same rules as the skill, how to start, and how to pick up a stage another session stopped. Codex, OpenCode and several others read it by themselves. The agent starts with `python scripts/status.py .` and `python scripts/plan.py .`, so it works from the files and not from an old conversation.
+- **`scripts/bw_mcp.py`:** a small MCP server with 17 tools: status, check, find, edit, place, route, history, plan, fab, lifecycle, diagnostics, engine, setup, digest, export, guide and read. The write tools (edit, place, route, engine, setup) take the project's edit lock and save an undoable history step. Routing-corridor approvals, diagnostics consent and history restore have no tool: only you can do them.
+
+To add it to an agent that supports MCP servers, register a server that runs the command `python` with the argument `<path>/plugin/scripts/bw_mcp.py`, and set its working directory to the project folder. Each tool also accepts a `project` argument if the agent cannot set the working directory. Where the agent asks for a transport, choose stdio. The server needs only Python and, for `board_find`, KiCad's Python (found the same way as `kicad-cli`; set `KICAD_CLI` if it is not).
+
+## Licence
+
+MIT. See `LICENSE`.
+
+<!-- file: plugin/skills/boardwright/SKILL.md -->
+---
+name: boardwright
+description: Design a printed circuit board in KiCad from an idea to fab files, in eight gated stages (spec, parts, power budget, schematic, layout, EMC, BOM, release). Use when the user wants to design, continue, review or release a PCB in KiCad, says "run the pipeline", or opens a folder that has PROJECT.md or boardwright.json.
+---
+
+# PCB pipeline
+
+You take a board from an idea to release files in KiCad 9/10. The work is split into eight stages. Each stage ends in a gate and one short report in `reports/`. A failed gate stops the work.
+
+Project facts live in the project folder, not here:
+- `PROJECT.md`: the idea, the answers from the interview, the mode, and every decision the user made (with date).
+- `boardwright.json`: machine-readable settings for the gate scripts (net-class count, isolation barrier, EMC geometry checks).
+- `reports/NN-stage.md`: one per stage. `datasheets/`: one PDF per part. `fab/`: release files.
+- `scripts/`: the gate scripts, copied from this plugin by `/boardwright:pcb-new`. If the folder is missing, or `status.py` or `sch_check.py` is not in it, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/init_project.py" . --update-scripts` (it replaces only the gate scripts).
+
+At the start of every session the plugin's hook puts the output of `scripts/status.py` and `scripts/plan.py` into your context (a note beginning "boardwright session start"). If that note is missing, run both yourself. Then read `PROJECT.md`. Say in two lines which stage the project is at and what is open. Open a report only when you need a detail from it. Do not redo a stage that has a passing report unless its inputs changed.
+
+Read [references/efficiency.md](references/efficiency.md) once per project, before stage 2. It says which script answers which question, how to keep token use down, and what to verify before each expensive step so the design is right the first time.
+
+## Rules that never bend
+
+1. **Never invent a part number, pin function or datasheet value.** If you have not read it in a datasheet in `datasheets/`, write "unverified". Cite file name and page for every pin, voltage limit and footprint choice.
+2. **Never disable, waive, filter or loosen a check to make it pass.** If you think a finding is acceptable, list it as a proposed waiver and wait for the user to approve it in chat. Record the approval with the date.
+3. **When a gate fails, stop and show the report.** Fix the cause, then rerun the same check. Do not move to the next stage.
+4. **Never send, order, upload or publish anything.** The pipeline ends at the files in `fab/`.
+5. **Report what happened.** Give counts and numbers. If a check was not run, or a tool was unavailable, say so in the report; do not describe it as passed.
+6. **Hazardous voltage is never a normal net.** If any net is above 60 V DC or 30 V AC, or connects to mains, the rules in [references/high-voltage.md](references/high-voltage.md) apply in full and cannot be switched off by the user's mode.
+7. **A subagent's result does not count until you have checked it.** See "Who does what".
+
+## The stage graph drives the work
+
+The stages are a graph of small steps (`scripts/pipeline.json`), not a list to walk through. `python scripts/plan.py .` reads the project and prints what is ready now, which of those can run at the same time, what waits on the user, which gates failed and where to go back to, and which finished steps were reopened because a design file changed since.
+
+- Work from its READY NOW list. Do not plan the stage order yourself.
+- Start the helper and script steps of one "can run together" group in the same turn.
+- Mark a finished non-gate step with `python scripts/plan.py . --done <step>`. Gate steps complete only through their evidence (a passing row in `gates.json`, a report that says PASS, a clean check file).
+- A failed gate sends you back to the step the planner names. Fix the cause, rerun the same gate. Three failures at one gate: stop and show the report.
+- `/boardwright:pcb-auto <idea>` runs this loop from one prompt. `/boardwright:pcb-retro` looks back at a finished project and proposes pipeline improvements.
+
+## Modes
+
+`PROJECT.md` records the mode. Ask once if it is missing.
+
+| | Guided | Express |
+|---|---|---|
+| For | someone new to PCB design | someone who can read a schematic |
+| Start | interview in plain language, one topic at a time | reads `PROJECT.md`; asks only for missing must-haves |
+| Stops | at the steps the planner marks `user` (spec, outline, placement review, hand checks, release checklist) and after each stage report, with a short explanation of what was done and why | only at `user` steps, when a gate fails three times, when a waiver is needed, or for a part swap |
+| Explanations | teaches the key choices: for the three or four decisions in a stage that matter, one or two sentences on why; terms defined on first use. Not a full tutorial. | numbers only |
+
+Both modes run the same gates. Express mode never skips one.
+
+## Entry points
+
+`PROJECT.md` records where the project started.
+
+| Entry | Starts at | First steps |
+|---|---|---|
+| From an idea | stage 1 | interview, then all eight stages |
+| From an existing schematic | stage 2 | Write `01-spec.md` from the schematic and the user's answers. Then run stage 2 on the parts as drawn: every part needs an MPN, a datasheet and a pin check against its symbol, exactly as if you had chosen it. Then stage 3, ERC, and on to layout. Do not redraw the user's schematic; list what you would change and ask. |
+| Review only | no stage | `/boardwright:pcb-review`: run the gates and the geometry checks, write `reports/review.md`, change nothing in the design. |
+
+An existing design gets no credit for existing: nothing counts as verified until this project's reports show it.
+
+## Stages and gates
+
+Details for each stage are in [references/stages.md](references/stages.md). Read the section for a stage before you start it.
+
+| # | Stage | Gate | Report |
+|---|---|---|---|
+| 1 | Spec: requirements, block diagram, interfaces, target standard | every requirement has a value and a source (user or ASSUMPTION) | `01-spec.md` |
+| 2 | Parts: choose parts, save datasheets, MPN and supplier number in every symbol | every part has a datasheet in `datasheets/` and a cited pin table | `02-parts.md` |
+| 3 | Power budget: power tree, worst-case current, dissipation | every rail has at least 20% headroom | `03-power.md` |
+| 4 | Schematic | `run_gates.py --sch-only`: rule guard and ERC 0 errors; `sch_check.py`: 0 errors | `04-schematic.md` |
+| 5 | Layout: rules, placement, routing, pours | `run_gates.py --no-export`: rule guard pass, DRC with schematic parity 0 errors, 0 unconnected | `05-layout.md` |
+| 6 | EMC and signal integrity | no CRITICAL finding; isolation barrier check passes if the board has one | `06-emc.md` |
+| 7 | BOM: stock, price, lifecycle | no end-of-life and no out-of-stock part at the suppliers in `PROJECT.md` | `07-bom.md` |
+| 8 | Release | `run_gates.py` exports from a freshly refilled copy; `08-release.md` lists every assumption the user must verify | `08-release.md` |
+
+Run the gates with the system Python: `python scripts/run_gates.py . --no-export` (`python3` on macOS and Linux). The scripts that read the board (barrier, EMC, fast-signal, digest, `bw_edit.py`) need KiCad's own Python: they find it and restart under it by themselves, so run them the same way, for example `python scripts/barrier_check.py .`. Never search the disk for KiCad's Python.
+
+A gate that cannot be closed (for example a supplier that cannot be checked) is reported as **NOT PASSED (open)** and carried into the release checklist. Only the user can decide to go on with an open gate, and the release report must say so at the top.
+
+## Who does what
+
+In the KiCad Codex chat, the named pipeline commands select reasoning effort and request a suitable model from the local account catalog. A user-selected model takes precedence. For a critical design choice during a routine turn, gather evidence first and request a strong review before acting. Record the reviewer and its findings. If independent review is required and unavailable, leave that review pending. For DigiKey lookups use the manufacturer's part number. An LCSC stock code such as C3020049 must first be matched to its manufacturer and part number. The datasheet export tool indexes PDFs already in the project.
+
+**Cheap models do the work; the strongest model checks it.** Tokens go where they buy the most: doing a task (reading, looking up, editing, writing a report) is done by the cheapest model that can do it well, and deciding whether the result is right is done by the strongest model. The commands set this up themselves: `/boardwright:pcb-run`, `pcb-auto`, `pcb-new`, `pcb-plan` and `pcb-retro` run on Sonnet; `pcb-gates`, `pcb-doctor` and `pcb-undo` only run scripts and run on Haiku; `pcb-review` is verification and runs on Opus.
+
+| Who | Model | Does | Checked by |
+|---|---|---|---|
+| main session (the commands above) | Sonnet | the stage work: interview, choices, schematic, layout edits with `bw_edit.py`, reports | `gate-reviewer` at every gate, and the scripts |
+| `datasheet-reader` | Sonnet | one part per helper: pin table, absolute maximums, footprint drawing, each with page numbers | the main session opens the cited pages for every pin wired; `gate-reviewer` at stage 2 |
+| `part-scout` | Haiku | stock, price and lifecycle for a list of part numbers | `gate-reviewer` at stage 7: every flagged, unverified or failing line and three at random |
+| `pcb-mechanic` | Sonnet | pushing track and via coordinates already chosen, DRC loops, silkscreen cleanup, running gate scripts | DRC counts and distances, then `gate-reviewer` |
+| scripts (`run_gates.py`, `sch_check.py`, the safety, EMC and fast-signal checks) | none | every measurable rule | they are the check |
+| `gate-reviewer` | Opus | verifies one stage against its evidence before the gate counts; changes nothing | its findings go to the user |
+
+A helper starts with no context, so give it a complete brief: files, exact inputs, what "done" looks like, what it must not touch. Do small jobs (a few tool calls) yourself; a helper costs more than it saves for those. Run helpers in parallel when their inputs are independent: one `datasheet-reader` per part in stage 2, `part-scout` on batches of about 15 lines in stage 7. Never run two helpers that write the same file, and never more than one helper that edits the board.
+
+`gate-reviewer` runs at stages 2, 4, 5, 6, 7 and 8 of every board (the planner adds the steps; `"reviewer": false` in `boardwright.json` turns them off, except on hazardous or fast boards). On hazardous boards it also checks stages 1 and 3. A gate does not count until its reviewer says "gate may count" or the user has seen and accepted each finding. Do not ask the reviewer to redo work: give it the stage number and let it check the evidence.
+
+Never hand to a helper: choosing parts, pin assignments, placement decisions, routes for mains, switch nodes and feedback lines, rule values, waivers, the EMC judgement, and the release checklist. These stay in the main session and are always part of what `gate-reviewer` checks.
+
+## Asking the user: buttons, not commands
+
+The user should never have to remember a command. When a choice is theirs, ask with the AskUserQuestion tool, so they click a button. Three choices are protected: the plugin records them from the button the user clicks, and refuses a question whose answers you fill in yourself. Use these headers and option labels exactly, or the click is not recorded:
+
+| When | header | question (your words) | options, exactly |
+|---|---|---|---|
+| once per project, when the session-start note says diagnostics are not decided, at a pause (not mid-task) | `Diagnostics` | one or two sentences: Boardwright can keep a private record of how this project goes (prompts, models, cost, errors) on this computer, which they can send back if they choose; nothing is sent by itself | `Yes, record everything` / `Yes, but not my prompts` / `No` |
+| before stage 5 on boards with 4 or more copper layers, more than about 60 nets or fast interfaces | `Routing plan` | what the mode does, in one sentence | `Turn on` / `Keep off` |
+| after proposing or changing a routing plan (`routing_plan.py propose` and `draw`) | `Approve routes` | which corridors they approve; set `multiSelect: true` | one option per corridor, `c1: /SDA, /SCL on F.Cu` (the id, a colon, then what it is); at most 4 per question, so ask several questions for more |
+
+The plugin's note after the answer says what was recorded. If the user picks "Other" or closes the question, nothing changes: ask again later or go on without it. The typed commands (`/boardwright:pcb-diagnostics on`, `/boardwright:pcb-plan on`, `/boardwright:pcb-plan approve c1`) still work for users who prefer them.
+
+Ask the other choices with buttons too (no hook needed): guided or express mode, which entry point, a proposed waiver, a part swap, going on with an open gate.
+
+## Working with KiCad
+
+- Board edits go through the `kicad-live` tools while KiCad has the board open, so the user sees each change and can undo it. Never write a `.kicad_pcb` file that KiCad has open. Details and known traps: [references/live-mode.md](references/live-mode.md).
+- KiCad cannot edit schematics live. Say what you will change, edit with the schematic tools, ask the user to reload, then run ERC.
+- Save with KiCad's save action. When a stage's gate passes, run `python scripts/history.py . stage-commit <N> "<stage name>"`: it commits only the design files and `reports/` (in a folder without git it saves a history step instead).
+- Design history: the plugin's hook saves a step after every edit to a design file. `python scripts/history.py . list` shows them; `/boardwright:pcb-undo` takes the user back to one. Restore only when the user asks.
+- One editor at a time: the hook gives this session the board's edit lock at its first edit and frees it at the end of the turn. If a tool is denied because another session holds the lock, do not work around it (no other tool, no raw file write): read only, and tell the user which session holds it.
+- The session-start note already holds the project's status (stages, gates, ready steps): answer from it, and call `status` only after something changed (an edit, a check, a new report). Do not run the status scripts again to repeat it.
+- Use the plugin's `boardwright` MCP tools first: they are cheaper than shell commands and carry the same guards (edit lock, history step, refusals). `status` (where the project is and what is next), `check` (gates, sch, safety, emc, hs, pdn, impedance, fab, lifecycle, blocks, style, all: failures only; `style` is warnings only: odd angles, stair-steps, stubs, with reports/pcb-style.svg), `find` (pads, tracks, vias, zones, nets), `edit` (one batch of ops: move, set, add, delete, netclass, rule, refill), `place`, `route`, `engine`, `plan`, `history`, `fab`, `lifecycle`, `diagnostics`; also `digest` (short board summary, read-only), `setup` (new project, update scripts, doctor) and `export` (release fab files, sim files, pre-compliance pack, parts register, datasheet index), `guide` (these instructions, for clients without skills) and `read` (a project text file).
+- Never edit the board or schematic with your own pcbnew Python, `sed` or ad-hoc scripts, and never run `kicad-cli` yourself for DRC, ERC or exports: those skip the edit lock and the undo history, each start opens a window on Windows, and they cost many more turns. When a tool fails, report its exact error to the user and stop that piece of work; do not rebuild the tool in Bash. Run shell commands from the project folder without a `cd` prefix.
+- DigiKey: when the user has set DigiKey API keys, `lifecycle` with `source: "digikey"` gives stock, price breaks and lifecycle for one `mpn` (or every BOM line without one), and with `datasheet: true` saves that part's datasheet PDF in `datasheets/`. In stage 2 use it to fetch every chosen part's datasheet yourself, without asking the user; in stage 7 use it next to LCSC. If it says there are no keys, carry on with the other sources. Each answers with the DRC difference or a short result, so no separate DRC run is needed after a batch. The same work is available as scripts (`python scripts/bw_edit.py . @ops.json` with the ops written to `ops.json`, never JSON on the command line, since Windows PowerShell strips its quotes; `python scripts/engine.py . run`) when the MCP server is not available. Board edits need KiCad to have the board closed; while it is open, use the `kicad-live` tools.
+- **Routing: the engine first, then you.** At stage 5, after placement is approved, run the `engine` tool (`run`). It routes deterministically under the board's own rules, in strict mode that never lowers a clearance or size: KiCadRoutingTools first, then Freerouting for what is left, each stage kept only if KiCad's DRC shows no new error. It never touches mains or hazardous nets, leaves fast nets and pairs out unless the designer agreed to `--allow-fast`, and respects the routing plan. Then handle only its **leftovers** (`engine leftovers`, or `reports/engine.md`): route those with `route` or `edit`, or by hand for the nets it left out on purpose. Do not route a board net by net when the engine has not run.
+- `route` (and `bw_edit` `route`) is for the few connections left: low-risk signal nets only. It refuses mains, hazardous and fast nets by itself; never route those any other way than by hand. You route power, switch nodes, feedback and fast nets by hand, and review every routed net in the DRC difference and the digest.
+- If the engine's tools are missing (`engine status`), say so and give the user the one command from the install guide; do not install anything yourself.
+- Boards with fast signals or four or more layers: [references/high-speed.md](references/high-speed.md).
+- Suppliers, hand checks and regional cost: [references/suppliers.md](references/suppliers.md).
+- Design choices that make a board right the first time (stackup, return paths, widths and spacing, crystals, USB protection, inrush, fiducials, KiCad board setup), from Phil's Lab, Robert Feranec's workshop, Altium, ST, TI and the KiCad docs: [references/design-practice.md](references/design-practice.md). Read it before stage 4 and again before stage 5, and choose the stackup from it before placing anything.
+- Circuit and layout rules for each block on the board (decoupling, buck, crystal, USB, ESD, I2C, analog, ground, thermal, RF, input protection), from manufacturers' application notes: [references/block-guides.md](references/block-guides.md). Read the sections for the blocks this board has, before stage 4 and again before placement.
+- Fab rules: [references/fab-jlcpcb.md](references/fab-jlcpcb.md). Lessons from real runs that cost time: [references/lessons.md](references/lessons.md). Read the lessons file before stage 5. What designers and fabs report going wrong, stage by stage: [references/field-lessons.md](references/field-lessons.md); go through the part for a stage before its gate.
+
+## Limits to state in every release report
+
+- A clean ERC and DRC only prove the board obeys the rules that were set.
+- The EMC stage is a risk estimate from geometry, not a compliance result. A lab measurement is required.
+- Pin and footprint choices must be checked by a person against the datasheets before ordering.
+- A board with hazardous voltage must be reviewed by a qualified person before it is powered.
+
+<!-- file: plugin/skills/pcb-auto/SKILL.md -->
+---
+name: pcb-auto
+description: One prompt to a board - runs the whole pipeline in express mode, driven by the stage graph, stopping only where a person must decide
+argument-hint: "<what the board should do, in one or two sentences>"
+model: sonnet
+disable-model-invocation: true
+allowed-tools: Bash(python scripts/run_gates.py . --no-export*), PowerShell(python scripts/run_gates.py . --no-export*), Bash(python scripts/run_gates.py . --sch-only*), PowerShell(python scripts/run_gates.py . --sch-only*), Bash(python scripts/sch_check.py .*), PowerShell(python scripts/sch_check.py .*), Bash(python scripts/status.py .*), PowerShell(python scripts/status.py .*), Bash(python scripts/plan.py .*), PowerShell(python scripts/plan.py .*), Bash(python scripts/safety_class.py .*), PowerShell(python scripts/safety_class.py .*), Bash(python scripts/mains_check.py .*), PowerShell(python scripts/mains_check.py .*), Bash(python scripts/creepage_rules.py .*), PowerShell(python scripts/creepage_rules.py .*), Bash(python scripts/emc_harmonics.py .*), PowerShell(python scripts/emc_harmonics.py .*), Bash(python scripts/impedance_check.py .*), PowerShell(python scripts/impedance_check.py .*), Bash(python scripts/pdn_check.py .*), PowerShell(python scripts/pdn_check.py .*), Bash(python scripts/parts_register.py .*), PowerShell(python scripts/parts_register.py .*), Bash(python scripts/doctor.py .*), PowerShell(python scripts/doctor.py .*), Bash(python scripts/barrier_check.py .*), PowerShell(python scripts/barrier_check.py .*), Bash(python scripts/emc_geometry.py .*), PowerShell(python scripts/emc_geometry.py .*), Bash(python scripts/hs_rules.py .*), PowerShell(python scripts/hs_rules.py .*), Bash(python scripts/board_digest.py .*), PowerShell(python scripts/board_digest.py .*), Bash(python scripts/block_check.py .*), PowerShell(python scripts/block_check.py .*), Bash(python scripts/emc_rules.py .*), PowerShell(python scripts/emc_rules.py .*), schematic__get_net_connections, schematic__get_pin_positions, schematic__get_schematic_summary, schematic__get_symbol_pins, schematic__list_schematic_bus_entries, schematic__list_schematic_components, schematic__list_schematic_global_labels, schematic__list_schematic_hierarchical_labels, schematic__list_schematic_junctions, schematic__list_schematic_labels, schematic__list_schematic_no_connects, schematic__list_schematic_sheets, schematic__list_schematic_wires, schematic__list_unconnected_pins, live__kicad_status, live__pcb_summary, live__pcb_list_footprints, live__pcb_list_nets, live__pcb_list_tracks, live__pcb_list_zones, live__pcb_get_footprint, live__pcb_net_report, live__pcb_layers, live__pcb_stackup, live__pcb_get_selection, live__sch_summary, live__sch_list_symbols, live__sch_get_symbol, live__sch_netlist, live__sch_bom, Write(reports/**), Edit(reports/**), mcp__plugin_boardwright_boardwright__status, mcp__plugin_boardwright_boardwright__check, mcp__plugin_boardwright_boardwright__find, mcp__plugin_boardwright_boardwright__history, mcp__plugin_boardwright_boardwright__digest, Bash(python3 scripts/run_gates.py . --no-export*), Bash(python3 scripts/run_gates.py . --sch-only*), Bash(python3 scripts/sch_check.py .*), Bash(python3 scripts/status.py .*), Bash(python3 scripts/plan.py .*), Bash(python3 scripts/safety_class.py .*), Bash(python3 scripts/mains_check.py .*), Bash(python3 scripts/creepage_rules.py .*), Bash(python3 scripts/emc_harmonics.py .*), Bash(python3 scripts/impedance_check.py .*), Bash(python3 scripts/pdn_check.py .*), Bash(python3 scripts/parts_register.py .*), Bash(python3 scripts/doctor.py .*), Bash(python3 scripts/barrier_check.py .*), Bash(python3 scripts/emc_geometry.py .*), Bash(python3 scripts/hs_rules.py .*), Bash(python3 scripts/board_digest.py .*), Bash(python3 scripts/block_check.py .*), Bash(python3 scripts/emc_rules.py .*)
+---
+
+You are already in the project folder: do not `cd`. Read-only checks and KiCad queries run without asking; anything that changes the design asks the user.
+
+Take the idea below from nothing to release files in the current folder using the boardwright skill, with as few stops as the rules allow.
+
+Set-up
+1. If `scripts/plan.py` is missing, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/init_project.py" . --update-scripts`. Run `python scripts/doctor.py .`; stop on any FAIL.
+2. Write `PROJECT.md` with mode `express`, entry point `from an idea`, and the idea. Fill every must-have you can from the idea; give every other one a conservative default marked `ASSUMPTION - confirm`.
+3. Ask the user ONE batch of questions, only for what cannot be assumed safely: input power, output voltages and currents, connectors, board size limit, assembly (hand or machine), country and suppliers. Offer your default for each so the user can answer "defaults".
+
+The loop
+Repeat until `python scripts/plan.py .` shows nothing ready:
+1. Run `python scripts/plan.py .` and read READY NOW.
+2. Start every helper and script node of one "can run together" group at the same time. Do the model nodes yourself, in order.
+3. Mark non-gate nodes with `python scripts/plan.py . --done <node>` when their work is finished. Gate nodes complete only through their evidence.
+4. FAILED GATES: go back to the node the planner names, fix the cause, rerun the same gate. After three failed attempts at the same gate, stop and show the report.
+5. REOPENED nodes are redone before anything downstream.
+
+You stop only for
+- the batch of questions above, and the hazardous-voltage acknowledgement if the board has hazardous voltage;
+- every node of kind `user` (board outline and connector positions, placement review, parts the user must check by hand, the release checklist);
+- a gate that failed three times, a proposed waiver, or a schematic change after the placement review;
+- a part swap.
+
+You never stop for progress reports: one line per finished stage is enough. You never skip a gate, and you never mark an open gate as passed; an open gate is reported as NOT PASSED (open) and carried to the release checklist only if the user says to go on.
+
+End with `reports/08-release.md` and one message: what was built, which gates passed, what is open, and the checklist the user must go through. Do not upload or order.
+
+Idea: $ARGUMENTS
+
+<!-- file: plugin/skills/pcb-diagnostics/SKILL.md -->
+---
+name: pcb-diagnostics
+description: Optional diagnostics and the token budget. The user turns recording on or off, chooses whether reports are sent to the maintainer, sees what was recorded and what the budget has used, writes a report, exports it, or deletes it. Nothing is sent unless the user typed "send"
+model: sonnet
+disable-model-invocation: true
+argument-hint: "on | on without prompts | on and send | off | status | budget | report | export | send | delete"
+allowed-tools: Bash(python scripts/diagnostics.py . status*), Bash(python scripts/diagnostics.py . report*), Bash(python scripts/diagnostics.py . export*), Bash(python3 scripts/diagnostics.py . status*), Bash(python3 scripts/diagnostics.py . report*), Bash(python3 scripts/diagnostics.py . export*), PowerShell(python scripts/diagnostics.py . status*), PowerShell(python scripts/diagnostics.py . report*), PowerShell(python scripts/diagnostics.py . export*), Bash(python scripts/diagnostics.py . budget*), Bash(python3 scripts/diagnostics.py . budget*), PowerShell(python scripts/diagnostics.py . budget*), Bash(python scripts/diagnostics.py . send*), Bash(python3 scripts/diagnostics.py . send*), PowerShell(python scripts/diagnostics.py . send*), Read(.boardwright/diagnostics/**), Edit(.boardwright/diagnostics/report.md)
+---
+
+You are already in the project folder: do not `cd`.
+
+The user typed `/boardwright:pcb-diagnostics $ARGUMENTS`. Diagnostics are off unless the user turns them on. When on, the plugin keeps a record in `.boardwright/diagnostics/` on this computer: the user's prompts (unless they chose "without prompts"), which Claude models ran with their token use and cost, tool errors and refusals, failed checks, and the stage reached. Keys, e-mail addresses, the home folder and the user name are removed before anything is written. Nothing leaves the computer unless the user sends the exported file themselves, or typed "send" when turning diagnostics on: then a report (token use, cost, tool errors, failed checks, routing engine results; prompt text only if prompts are on) goes to the maintainer at most once a day, when a session ends, if the plugin has a report address set up.
+
+The token budget is separate: the user sets it in `boardwright.json` as `"budget": {"tokens": N, "usd": X}`. With a budget set, the plugin counts this project's token use on this computer (numbers only, unless diagnostics are on), says how much is used at the start of each session and from 80 % at each prompt, and at 100 % you must finish the current step, stop, and ask the user whether to raise the budget. You never change the budget yourself.
+
+You never turn recording on or off yourself, and you never edit the consent file: the plugin's prompt hook records the user's own words (look for its note, "Diagnostics recording turned ...").
+
+- **on**, **on without prompts**: confirm in two lines what is recorded and where, that nothing is sent, and how to turn it off (`/boardwright:pcb-diagnostics off`) or delete it (`delete`).
+- **on and send** (any "on" with the word send): confirm what is recorded, that a report goes to the maintainer at most once a day (what it contains, as above), and how to stop sending (`/boardwright:pcb-diagnostics on` without send, or `off`).
+- **budget**: run `python scripts/diagnostics.py . budget` and explain it; if no budget is set, say how the user sets one.
+- **send**: run `python scripts/diagnostics.py . send --now` only when the user typed it; show what it printed.
+- **off**: confirm. Say that what was already recorded stays until they type `/boardwright:pcb-diagnostics delete`.
+- **status** (or nothing): run `python scripts/diagnostics.py . status` and explain it in plain words.
+- **report**: run `python scripts/diagnostics.py . report`. Read `.boardwright/diagnostics/report.md` and fill in its "Summary in plain words" section in 5 to 10 short sentences: what was designed, how far it got, what it cost, where time and money went, and the main things that went wrong, from the numbers in the report only (no guesses). Then show the user the summary and the findings.
+- **export**: do the **report** step first, then run `python scripts/diagnostics.py . export`. Show the zip's path and size and the sending instructions it printed. Remind the user to read `report.md` before sending, because it can contain their prompts and part names, and that a GitHub issue is public. Never send, upload, attach or e-mail the file yourself, and never open the issue page for them.
+- **delete**: ask for a clear yes first, then tell the user to run `python scripts/diagnostics.py . delete` themselves, or run it on their yes.
+
+<!-- file: plugin/skills/pcb-doctor/SKILL.md -->
+---
+name: pcb-doctor
+description: Check that KiCad, the live link and the helper tools are set up for the PCB pipeline
+model: haiku
+disable-model-invocation: true
+allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.py" .), Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.py" .), PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.py" .)
+---
+
+Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.py" .` and show its table.
+
+For each row marked FAIL or warn, give the fix in one plain sentence. The usual ones:
+- kicad-cli not found: install KiCad 9 or 10 from kicad.org, or set the `KICAD_CLI` environment variable to the full path of kicad-cli.
+- uv, kicad-buddy or the KiCad API server missing: the plugin's setup script fixes all three. Show the user this command and offer to run it for them:
+  `python "${CLAUDE_PLUGIN_ROOT}/scripts/setup.py" --yes`
+  Run it only after the user says yes in chat, and show its summary. It installs pinned versions of uv, kicad-buddy and mcp-server-kicad and ticks the KiCad API setting (only while KiCad is closed).
+- live link not connected while KiCad is open: Preferences > Plugins > Enable KiCad API server, restart KiCad, open the board.
+
+Never install anything without the user's yes in chat.
+
+<!-- file: plugin/skills/pcb-gates/SKILL.md -->
+---
+name: pcb-gates
+description: Run the ERC/DRC gates and the safety, EMC and high-speed checks that are configured, without exporting, and show the results
+model: haiku
+disable-model-invocation: true
+allowed-tools: Bash(python scripts/run_gates.py . --no-export*), Bash(python scripts/sch_check.py .*), Bash(python3 scripts/run_gates.py . --no-export*), Bash(python3 scripts/sch_check.py .*), PowerShell(python scripts/run_gates.py . --no-export*), PowerShell(python scripts/sch_check.py .*), Bash(python scripts/safety_class.py .*), PowerShell(python scripts/safety_class.py .*), Bash(python scripts/mains_check.py .*), PowerShell(python scripts/mains_check.py .*), Bash(python scripts/creepage_rules.py .*), PowerShell(python scripts/creepage_rules.py .*), Bash(python scripts/emc_harmonics.py .*), PowerShell(python scripts/emc_harmonics.py .*), Bash(python scripts/barrier_check.py .*), Bash(python scripts/barrier_check.py .*), PowerShell(python scripts/barrier_check.py .*), PowerShell(python scripts/barrier_check.py .*), Bash(python scripts/emc_geometry.py .*), Bash(python scripts/emc_geometry.py .*), PowerShell(python scripts/emc_geometry.py .*), PowerShell(python scripts/emc_geometry.py .*), Bash(python scripts/hs_rules.py .*), Bash(python scripts/hs_rules.py .*), PowerShell(python scripts/hs_rules.py .*), PowerShell(python scripts/hs_rules.py .*), Bash(python scripts/board_digest.py .*), Bash(python scripts/board_digest.py .*), PowerShell(python scripts/board_digest.py .*), PowerShell(python scripts/board_digest.py .*), Bash(python scripts/impedance_check.py .*), PowerShell(python scripts/impedance_check.py .*), Bash(python scripts/pdn_check.py .*), PowerShell(python scripts/pdn_check.py .*), Bash(python scripts/parts_register.py .*), PowerShell(python scripts/parts_register.py .*), Bash(python scripts/emc_rules.py .*), Bash(python scripts/emc_rules.py .*), PowerShell(python scripts/emc_rules.py .*), PowerShell(python scripts/emc_rules.py .*), Bash(python scripts/run_gates.py . --sch-only*), PowerShell(python scripts/run_gates.py . --sch-only*), Bash(python scripts/status.py .*), PowerShell(python scripts/status.py .*), Bash(python scripts/plan.py .*), PowerShell(python scripts/plan.py .*), Bash(python scripts/doctor.py .*), PowerShell(python scripts/doctor.py .*), Bash(python scripts/block_check.py .*), Bash(python scripts/block_check.py .*), PowerShell(python scripts/block_check.py .*), PowerShell(python scripts/block_check.py .*), schematic__get_net_connections, schematic__get_pin_positions, schematic__get_schematic_summary, schematic__get_symbol_pins, schematic__list_schematic_bus_entries, schematic__list_schematic_components, schematic__list_schematic_global_labels, schematic__list_schematic_hierarchical_labels, schematic__list_schematic_junctions, schematic__list_schematic_labels, schematic__list_schematic_no_connects, schematic__list_schematic_sheets, schematic__list_schematic_wires, schematic__list_unconnected_pins, live__kicad_status, live__pcb_summary, live__pcb_list_footprints, live__pcb_list_nets, live__pcb_list_tracks, live__pcb_list_zones, live__pcb_get_footprint, live__pcb_net_report, live__pcb_layers, live__pcb_stackup, live__pcb_get_selection, live__sch_summary, live__sch_list_symbols, live__sch_get_symbol, live__sch_netlist, live__sch_bom, mcp__plugin_boardwright_boardwright__status, mcp__plugin_boardwright_boardwright__check, mcp__plugin_boardwright_boardwright__find, mcp__plugin_boardwright_boardwright__history, mcp__plugin_boardwright_boardwright__digest, Bash(python3 scripts/safety_class.py .*), Bash(python3 scripts/mains_check.py .*), Bash(python3 scripts/creepage_rules.py .*), Bash(python3 scripts/emc_harmonics.py .*), Bash(python3 scripts/barrier_check.py .*), Bash(python3 scripts/emc_geometry.py .*), Bash(python3 scripts/hs_rules.py .*), Bash(python3 scripts/board_digest.py .*), Bash(python3 scripts/impedance_check.py .*), Bash(python3 scripts/pdn_check.py .*), Bash(python3 scripts/parts_register.py .*), Bash(python3 scripts/emc_rules.py .*), Bash(python3 scripts/run_gates.py . --sch-only*), Bash(python3 scripts/status.py .*), Bash(python3 scripts/plan.py .*), Bash(python3 scripts/doctor.py .*), Bash(python3 scripts/block_check.py .*)
+---
+
+You are already in the project folder: do not `cd`. Read-only checks and KiCad queries run without asking; anything that changes the design asks the user.
+
+Run the read-only checks for the PCB project in the current folder (you are already in it: no `cd`) and report the results. Change nothing. Run them in this order: the creepage cross-check needs fresh DRC and barrier results.
+
+Scripts that read the board need KiCad's own Python; they find it and restart under it by themselves, so plain `python` works (`python3` on macOS and Linux).
+
+1. `python scripts/run_gates.py . --no-export`: show the gate table. Then `python scripts/sch_check.py .`: its summary line and every error.
+2. Board measurements, if their section exists in `boardwright.json`:
+   - `barrier`: `python scripts/barrier_check.py .`: the closest distance and the limit.
+   - `emc`: `python scripts/emc_geometry.py .`: every row that is not ok.
+   - `high_speed`: `python scripts/hs_rules.py .`: each pair's skew, vias and result.
+   - always: `python scripts/emc_rules.py .`: the EMC layout findings (HIGH first).
+3. `safety` section: `python scripts/safety_class.py .`, `python scripts/mains_check.py .`, and last `python scripts/creepage_rules.py .` (check mode only; never `--write` in this command).
+4. `emc.clocks` set: `python scripts/emc_harmonics.py .` (a measurement plan, not a gate). `high_speed.impedance` set: `python scripts/impedance_check.py .`. `pdn` set: `python scripts/pdn_check.py .`. `safety` set: `python scripts/parts_register.py .`.
+5. List every error verbatim. For warnings, give the count per type.
+6. If the rule guard failed, say that the DRC result cannot be trusted until it passes, and what to restore.
+
+Do not fix anything in this command. Offer the fix as the next step.
+
+<!-- file: plugin/skills/pcb-new/SKILL.md -->
+---
+name: pcb-new
+description: Start a new PCB project in this folder - setup check, short interview, then stage 1
+argument-hint: "[guided|express] [one-line idea]"
+model: sonnet
+disable-model-invocation: true
+allowed-tools: Bash(python scripts/run_gates.py . --no-export*), PowerShell(python scripts/run_gates.py . --no-export*), Bash(python scripts/run_gates.py . --sch-only*), PowerShell(python scripts/run_gates.py . --sch-only*), Bash(python scripts/sch_check.py .*), PowerShell(python scripts/sch_check.py .*), Bash(python scripts/status.py .*), PowerShell(python scripts/status.py .*), Bash(python scripts/plan.py .*), PowerShell(python scripts/plan.py .*), Bash(python scripts/safety_class.py .*), PowerShell(python scripts/safety_class.py .*), Bash(python scripts/mains_check.py .*), PowerShell(python scripts/mains_check.py .*), Bash(python scripts/creepage_rules.py .*), PowerShell(python scripts/creepage_rules.py .*), Bash(python scripts/emc_harmonics.py .*), PowerShell(python scripts/emc_harmonics.py .*), Bash(python scripts/impedance_check.py .*), PowerShell(python scripts/impedance_check.py .*), Bash(python scripts/pdn_check.py .*), PowerShell(python scripts/pdn_check.py .*), Bash(python scripts/parts_register.py .*), PowerShell(python scripts/parts_register.py .*), Bash(python scripts/doctor.py .*), PowerShell(python scripts/doctor.py .*), Bash(python scripts/barrier_check.py .*), PowerShell(python scripts/barrier_check.py .*), Bash(python scripts/emc_geometry.py .*), PowerShell(python scripts/emc_geometry.py .*), Bash(python scripts/hs_rules.py .*), PowerShell(python scripts/hs_rules.py .*), Bash(python scripts/board_digest.py .*), PowerShell(python scripts/board_digest.py .*), Bash(python scripts/block_check.py .*), PowerShell(python scripts/block_check.py .*), Bash(python scripts/emc_rules.py .*), PowerShell(python scripts/emc_rules.py .*), schematic__get_net_connections, schematic__get_pin_positions, schematic__get_schematic_summary, schematic__get_symbol_pins, schematic__list_schematic_bus_entries, schematic__list_schematic_components, schematic__list_schematic_global_labels, schematic__list_schematic_hierarchical_labels, schematic__list_schematic_junctions, schematic__list_schematic_labels, schematic__list_schematic_no_connects, schematic__list_schematic_sheets, schematic__list_schematic_wires, schematic__list_unconnected_pins, live__kicad_status, live__pcb_summary, live__pcb_list_footprints, live__pcb_list_nets, live__pcb_list_tracks, live__pcb_list_zones, live__pcb_get_footprint, live__pcb_net_report, live__pcb_layers, live__pcb_stackup, live__pcb_get_selection, live__sch_summary, live__sch_list_symbols, live__sch_get_symbol, live__sch_netlist, live__sch_bom, Write(reports/**), Edit(reports/**), mcp__plugin_boardwright_boardwright__status, mcp__plugin_boardwright_boardwright__check, mcp__plugin_boardwright_boardwright__find, mcp__plugin_boardwright_boardwright__history, mcp__plugin_boardwright_boardwright__digest, Bash(python3 scripts/run_gates.py . --no-export*), Bash(python3 scripts/run_gates.py . --sch-only*), Bash(python3 scripts/sch_check.py .*), Bash(python3 scripts/status.py .*), Bash(python3 scripts/plan.py .*), Bash(python3 scripts/safety_class.py .*), Bash(python3 scripts/mains_check.py .*), Bash(python3 scripts/creepage_rules.py .*), Bash(python3 scripts/emc_harmonics.py .*), Bash(python3 scripts/impedance_check.py .*), Bash(python3 scripts/pdn_check.py .*), Bash(python3 scripts/parts_register.py .*), Bash(python3 scripts/doctor.py .*), Bash(python3 scripts/barrier_check.py .*), Bash(python3 scripts/emc_geometry.py .*), Bash(python3 scripts/hs_rules.py .*), Bash(python3 scripts/board_digest.py .*), Bash(python3 scripts/block_check.py .*), Bash(python3 scripts/emc_rules.py .*)
+---
+
+You are already in the project folder: do not `cd`. Read-only checks and KiCad queries run without asking; anything that changes the design asks the user.
+
+Start a new PCB project in the current folder using the boardwright skill.
+
+1. If `scripts/run_gates.py` is missing here, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/init_project.py" .` to create the project files and copy the gate scripts.
+2. Run `python scripts/doctor.py .` and show the table. If anything is marked FAIL, explain the fix in one line each and stop until it is fixed.
+3. Mode: use the first argument if it is `guided` or `express`. Otherwise ask with buttons (AskUserQuestion, header `Mode`): `Guided` (I explain as we go, one topic at a time) and `Express` (I stop only when a decision is yours).
+4. Entry point: if the folder already has a `.kicad_sch` with parts in it, ask whether to start from that schematic (see "Entry points" in the skill) or from a new idea. Record the answer in `PROJECT.md`.
+5. Idea: use the rest of the arguments if given. In guided mode, interview the user as stage 1 describes. In express mode, ask only for missing must-haves.
+6. Write the answers into `PROJECT.md`, classify the board (highest voltage, mains yes/no), and if hazardous voltage is present, do the "Tell the user first" step from the high-voltage reference before anything else.
+7. Routing plan mode: if the spec has 4 or more copper layers, more than about 60 nets, or fast interfaces, ask the `Routing plan` question with buttons (see "Asking the user" in the skill): Claude proposes routing corridors, they approve each one, and nothing is routed outside an approved corridor. Never turn it on yourself. On simple boards, do not mention it.
+8. Diagnostics: ask the `Diagnostics` question once, with buttons (see "Asking the user" in the skill). Never turn it on yourself, and do not ask again.
+9. Write `reports/01-spec.md` and stop for the user to confirm it.
+
+Arguments: $ARGUMENTS
+
+<!-- file: plugin/skills/pcb-plan/SKILL.md -->
+---
+name: pcb-plan
+description: Routing plan mode for complex boards. The designer turns it on or off, and approves or rejects the corridors Claude proposes, before anything is routed
+model: sonnet
+disable-model-invocation: true
+argument-hint: "on | off | approve <ids or all> | reject <ids> | nothing to show the plan"
+allowed-tools: Bash(python scripts/routing_plan.py . show*), Bash(python3 scripts/routing_plan.py . show*), PowerShell(python scripts/routing_plan.py . show*)
+---
+
+You are already in the project folder: do not `cd`.
+
+The designer typed `/boardwright:pcb-plan $ARGUMENTS`. The plugin's prompt hook has already recorded what they decided (look for its note: "Routing plan mode turned ..." or "Routing plan: approved ..."). You never approve, reject or switch the mode yourself, and you do not edit the plan file.
+
+- **on / off**: confirm the mode in one line. When it is on and the board has no plan yet, propose one now (see below) and stop for the designer.
+- **approve / reject**: run `python scripts/routing_plan.py . show` and say what is approved, rejected and still proposed. Then route only the approved corridors: the `edit` tool with `{"route": [...]}` for ordinary nets (without the MCP server: write the ops to `ops.json` and run `python scripts/bw_edit.py . @ops.json`; never put JSON on the command line, Windows PowerShell strips its quotes) (it keeps them inside their corridor), by hand for power, switch nodes, feedback and fast nets. Finish with `python scripts/routing_plan.py . verify`. For a rejected corridor, ask what the designer wants instead and propose again.
+- **nothing**: run `python scripts/routing_plan.py . show` and explain the plan in plain words.
+
+How to propose a plan (mode on):
+1. Read the stackup and the net classes. Choose a reference plane for each signal layer.
+2. Group the nets into corridors: nets that run together, with one layer (or two, with the via places in the path), a width from the net class or the impedance target, and a path of points from pads to pads.
+3. Write the plan as JSON and run `python scripts/routing_plan.py . propose @plan.json`, then `python scripts/routing_plan.py . draw` (KiCad closed) so the corridors show on the User.4 layer.
+4. Tell the designer how to look (turn on User.4 in KiCad, or read `reports/routing-plan.md`), then ask the `Approve routes` question with buttons (see "Asking the user" in the skill). The plugin records what they tick. Route only what the plugin's note says is approved.
+
+<!-- file: plugin/skills/pcb-retro/SKILL.md -->
+---
+name: pcb-retro
+description: After a board - look back at what cost time or went wrong in this project and propose concrete improvements to the pipeline
+model: sonnet
+disable-model-invocation: true
+allowed-tools: Write(reports/**), Edit(reports/**)
+---
+
+Review how this project went and write `reports/retro.md`. Change nothing in the design.
+
+Collect the evidence (scripts first, then only the files you need)
+1. `python scripts/status.py .` and `python scripts/plan.py . --all`.
+2. `git log --format="%ad %s" --date=short`: how many commits each stage took and which stages were revisited.
+3. From the stage reports: every gate that failed and why, every item marked unverified or open, every swap, every waiver.
+4. `reports/gates.json`, `sch-check.json`, `emc-geometry.json` if present: warnings that stayed.
+
+Write `reports/retro.md`, at most 60 lines
+- **Rework:** each time work was redone (a stage revisited, a part swapped after the schematic, a route redone), with the cause and the stage where it could have been caught earlier.
+- **Late findings:** problems found at a later stage than the one that owns them.
+- **Wasted steps:** steps that produced nothing the later stages used.
+- **Checks that never fired** on this board, and checks that were missing.
+- **Tool problems:** scripts or tools that failed, were slow, or returned too much text.
+- **Proposals:** for each finding, one concrete change: a line for the skill's lessons file, a new script check (what to compare with what), a planner change (a dependency, a node to run earlier or in parallel, a node to remove), or a template change. Mark each as "evidence: this project" and say how often it happened.
+
+Rules
+- Only findings you can point to in a file, a commit or a gate report. No general advice.
+- Do not edit the plugin from inside a project. The retro is a proposal; the plugin's maintainer applies it and records it in the plugin's lessons file.
+- Tell the user where the file is and list the three proposals that would have saved the most time.
+
+<!-- file: plugin/skills/pcb-review/SKILL.md -->
+---
+name: pcb-review
+description: Review-only pass on an existing KiCad board - runs the gates and writes a findings report, changes nothing in the design
+model: opus
+disable-model-invocation: true
+allowed-tools: Bash(python scripts/run_gates.py . --no-export*), PowerShell(python scripts/run_gates.py . --no-export*), Bash(python scripts/run_gates.py . --sch-only*), PowerShell(python scripts/run_gates.py . --sch-only*), Bash(python scripts/sch_check.py .*), PowerShell(python scripts/sch_check.py .*), Bash(python scripts/status.py .*), PowerShell(python scripts/status.py .*), Bash(python scripts/plan.py .*), PowerShell(python scripts/plan.py .*), Bash(python scripts/safety_class.py .*), PowerShell(python scripts/safety_class.py .*), Bash(python scripts/mains_check.py .*), PowerShell(python scripts/mains_check.py .*), Bash(python scripts/creepage_rules.py .*), PowerShell(python scripts/creepage_rules.py .*), Bash(python scripts/emc_harmonics.py .*), PowerShell(python scripts/emc_harmonics.py .*), Bash(python scripts/impedance_check.py .*), PowerShell(python scripts/impedance_check.py .*), Bash(python scripts/pdn_check.py .*), PowerShell(python scripts/pdn_check.py .*), Bash(python scripts/parts_register.py .*), PowerShell(python scripts/parts_register.py .*), Bash(python scripts/doctor.py .*), PowerShell(python scripts/doctor.py .*), Bash(python scripts/barrier_check.py .*), PowerShell(python scripts/barrier_check.py .*), Bash(python scripts/emc_geometry.py .*), PowerShell(python scripts/emc_geometry.py .*), Bash(python scripts/hs_rules.py .*), PowerShell(python scripts/hs_rules.py .*), Bash(python scripts/board_digest.py .*), PowerShell(python scripts/board_digest.py .*), Bash(python scripts/block_check.py .*), PowerShell(python scripts/block_check.py .*), Bash(python scripts/emc_rules.py .*), PowerShell(python scripts/emc_rules.py .*), schematic__get_net_connections, schematic__get_pin_positions, schematic__get_schematic_summary, schematic__get_symbol_pins, schematic__list_schematic_bus_entries, schematic__list_schematic_components, schematic__list_schematic_global_labels, schematic__list_schematic_hierarchical_labels, schematic__list_schematic_junctions, schematic__list_schematic_labels, schematic__list_schematic_no_connects, schematic__list_schematic_sheets, schematic__list_schematic_wires, schematic__list_unconnected_pins, live__kicad_status, live__pcb_summary, live__pcb_list_footprints, live__pcb_list_nets, live__pcb_list_tracks, live__pcb_list_zones, live__pcb_get_footprint, live__pcb_net_report, live__pcb_layers, live__pcb_stackup, live__pcb_get_selection, live__sch_summary, live__sch_list_symbols, live__sch_get_symbol, live__sch_netlist, live__sch_bom, Write(reports/**), Edit(reports/**), mcp__plugin_boardwright_boardwright__status, mcp__plugin_boardwright_boardwright__check, mcp__plugin_boardwright_boardwright__find, mcp__plugin_boardwright_boardwright__history, mcp__plugin_boardwright_boardwright__digest, Bash(python3 scripts/run_gates.py . --no-export*), Bash(python3 scripts/run_gates.py . --sch-only*), Bash(python3 scripts/sch_check.py .*), Bash(python3 scripts/status.py .*), Bash(python3 scripts/plan.py .*), Bash(python3 scripts/safety_class.py .*), Bash(python3 scripts/mains_check.py .*), Bash(python3 scripts/creepage_rules.py .*), Bash(python3 scripts/emc_harmonics.py .*), Bash(python3 scripts/impedance_check.py .*), Bash(python3 scripts/pdn_check.py .*), Bash(python3 scripts/parts_register.py .*), Bash(python3 scripts/doctor.py .*), Bash(python3 scripts/barrier_check.py .*), Bash(python3 scripts/emc_geometry.py .*), Bash(python3 scripts/hs_rules.py .*), Bash(python3 scripts/board_digest.py .*), Bash(python3 scripts/block_check.py .*), Bash(python3 scripts/emc_rules.py .*)
+---
+
+You are already in the project folder: do not `cd`. Read-only checks and KiCad queries run without asking; anything that changes the design asks the user.
+
+Review the existing KiCad project in the current folder using the boardwright skill, entry point "review-only". Do not change the schematic, the board, the rules or the project file.
+
+1. If `scripts/run_gates.py` is missing, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/init_project.py" .` (it only adds files; it never overwrites).
+2. Read the schematic and board with the read-only tools. Write down what the board is: voltages, interfaces, layer count, whether it has hazardous voltage or fast signals.
+3. Run `python scripts/run_gates.py . --no-export`. Report the rule guard, ERC and DRC rows and every error verbatim.
+4. Parts: list every part whose symbol has no MPN or no datasheet in `datasheets/`. Do not guess what a part is.
+5. If the board has hazardous voltage, go through the high-voltage reference rule by rule. If it has fast signals or four or more layers, go through the high-speed reference.
+6. Propose the `barrier` and `emc` sections for `boardwright.json`, show them to the user, and run the two geometry scripts only after the user agrees to the file being written.
+7. Write `reports/review.md`: what was checked, findings by severity with evidence, what could not be checked and why, and the limits from the skill. Start one `gate-reviewer` on the result if the board has hazardous voltage or fast signals.
+
+End by listing the fixes you would make, in order, and wait.
+
+<!-- file: plugin/skills/pcb-run/SKILL.md -->
+---
+name: pcb-run
+description: Continue the PCB pipeline from the stage this project is at
+argument-hint: "[stage number to (re)run]"
+model: sonnet
+disable-model-invocation: true
+allowed-tools: Bash(python scripts/run_gates.py . --no-export*), PowerShell(python scripts/run_gates.py . --no-export*), Bash(python scripts/run_gates.py . --sch-only*), PowerShell(python scripts/run_gates.py . --sch-only*), Bash(python scripts/sch_check.py .*), PowerShell(python scripts/sch_check.py .*), Bash(python scripts/status.py .*), PowerShell(python scripts/status.py .*), Bash(python scripts/plan.py .*), PowerShell(python scripts/plan.py .*), Bash(python scripts/safety_class.py .*), PowerShell(python scripts/safety_class.py .*), Bash(python scripts/mains_check.py .*), PowerShell(python scripts/mains_check.py .*), Bash(python scripts/creepage_rules.py .*), PowerShell(python scripts/creepage_rules.py .*), Bash(python scripts/emc_harmonics.py .*), PowerShell(python scripts/emc_harmonics.py .*), Bash(python scripts/impedance_check.py .*), PowerShell(python scripts/impedance_check.py .*), Bash(python scripts/pdn_check.py .*), PowerShell(python scripts/pdn_check.py .*), Bash(python scripts/parts_register.py .*), PowerShell(python scripts/parts_register.py .*), Bash(python scripts/doctor.py .*), PowerShell(python scripts/doctor.py .*), Bash(python scripts/barrier_check.py .*), PowerShell(python scripts/barrier_check.py .*), Bash(python scripts/emc_geometry.py .*), PowerShell(python scripts/emc_geometry.py .*), Bash(python scripts/hs_rules.py .*), PowerShell(python scripts/hs_rules.py .*), Bash(python scripts/board_digest.py .*), PowerShell(python scripts/board_digest.py .*), Bash(python scripts/block_check.py .*), PowerShell(python scripts/block_check.py .*), Bash(python scripts/emc_rules.py .*), PowerShell(python scripts/emc_rules.py .*), schematic__get_net_connections, schematic__get_pin_positions, schematic__get_schematic_summary, schematic__get_symbol_pins, schematic__list_schematic_bus_entries, schematic__list_schematic_components, schematic__list_schematic_global_labels, schematic__list_schematic_hierarchical_labels, schematic__list_schematic_junctions, schematic__list_schematic_labels, schematic__list_schematic_no_connects, schematic__list_schematic_sheets, schematic__list_schematic_wires, schematic__list_unconnected_pins, live__kicad_status, live__pcb_summary, live__pcb_list_footprints, live__pcb_list_nets, live__pcb_list_tracks, live__pcb_list_zones, live__pcb_get_footprint, live__pcb_net_report, live__pcb_layers, live__pcb_stackup, live__pcb_get_selection, live__sch_summary, live__sch_list_symbols, live__sch_get_symbol, live__sch_netlist, live__sch_bom, Write(reports/**), Edit(reports/**), mcp__plugin_boardwright_boardwright__status, mcp__plugin_boardwright_boardwright__check, mcp__plugin_boardwright_boardwright__find, mcp__plugin_boardwright_boardwright__history, mcp__plugin_boardwright_boardwright__digest, Bash(python3 scripts/run_gates.py . --no-export*), Bash(python3 scripts/run_gates.py . --sch-only*), Bash(python3 scripts/sch_check.py .*), Bash(python3 scripts/status.py .*), Bash(python3 scripts/plan.py .*), Bash(python3 scripts/safety_class.py .*), Bash(python3 scripts/mains_check.py .*), Bash(python3 scripts/creepage_rules.py .*), Bash(python3 scripts/emc_harmonics.py .*), Bash(python3 scripts/impedance_check.py .*), Bash(python3 scripts/pdn_check.py .*), Bash(python3 scripts/parts_register.py .*), Bash(python3 scripts/doctor.py .*), Bash(python3 scripts/barrier_check.py .*), Bash(python3 scripts/emc_geometry.py .*), Bash(python3 scripts/hs_rules.py .*), Bash(python3 scripts/board_digest.py .*), Bash(python3 scripts/block_check.py .*), Bash(python3 scripts/emc_rules.py .*)
+---
+
+You are already in the project folder: do not `cd`. Read-only checks and KiCad queries run without asking; anything that changes the design asks the user.
+
+Continue the PCB project in the current folder using the boardwright skill.
+
+1. Run `python scripts/status.py .` and read `PROJECT.md`. Say in two lines which stage the project is at and what is still open.
+2. If a stage number was given, run that stage. Otherwise run the first stage that has no passing report.
+3. Before a stage that edits the board, do the live-mode setup check.
+4. Follow the mode in `PROJECT.md` for when to stop. Always stop when a gate fails, when a waiver is needed, or when a decision belongs to the user.
+5. If the arguments say "keep going", do not stop between stages even in guided mode: when a stage's gate passes, start the next one. The stops in step 4 still apply.
+
+Arguments: $ARGUMENTS
+
+<!-- file: plugin/skills/pcb-undo/SKILL.md -->
+---
+name: pcb-undo
+description: Show the design history of the board in this folder, compare two steps, or take the design files back to an earlier step
+model: haiku
+disable-model-invocation: true
+allowed-tools: Bash(python scripts/history.py . list*), Bash(python scripts/history.py . diff*), Bash(python3 scripts/history.py . list*), Bash(python3 scripts/history.py . diff*), PowerShell(python scripts/history.py . list*), PowerShell(python scripts/history.py . diff*)
+---
+
+You are already in the project folder: do not `cd`.
+
+The plugin saves a step after every edit to a design file (board, schematics, project, rules, libraries, `boardwright.json`). This command shows those steps and, only when the user chooses one, goes back to it.
+
+1. Run `python scripts/history.py . list 15` (`python3` on macOS and Linux). Show the steps as a short table: number, time, what changed.
+2. If the user named a step or a time in their message (`$ARGUMENTS`), run `python scripts/history.py . diff <N>` and say in plain words which files differ from now. Otherwise ask which step they want, and stop.
+3. Before restoring, say which files will change and that the current state is saved as a step first, so the restore can itself be undone. Ask for a clear yes.
+4. On yes: `python scripts/history.py . restore <N>`. If it says KiCad has a file open, ask the user to close the board or schematic in KiCad (or to agree to reload it in KiCad afterwards, then add `--force`).
+5. After a restore, run `python scripts/run_gates.py . --no-export` and say which gates changed. Then remind the user to reload the files in KiCad if they had them open.
+
+Never restore without the user's yes in this conversation.
+
+<!-- file: plugin/scripts/bw_mcp.py (MCP tools: name, description, input schema) -->
+
+### status
+
+Where the project is and what to do next (stages, gates, ready steps).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "full": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
+### check
+
+Run checks, one line each, failures only; kind picks them.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "gates",
+        "sch",
+        "safety",
+        "emc",
+        "hs",
+        "pdn",
+        "impedance",
+        "fab",
+        "lifecycle",
+        "blocks",
+        "style",
+        "all"
+      ]
+    },
+    "detail": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind"
+  ]
+}
+```
+
+### find
+
+Search the board without changing it: footprints, pads, tracks, vias, zones, nets.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "selector": {
+      "type": "object",
+      "description": "{kind: footprint|pad|track|via|zone|net, ref, net, layer, near: [x,y,r], limit}"
+    }
+  },
+  "required": [
+    "selector"
+  ]
+}
+```
+
+### edit
+
+Edit the board with a list of ops (move, set, add, delete, netclass, rule, refill); dry_run saves nothing.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "ops": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "dry_run": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "ops"
+  ]
+}
+```
+
+### place
+
+Place one footprint near a pin or point, trying the allowed rotations.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "ref": {
+      "type": "string"
+    },
+    "near": {
+      "type": "string"
+    },
+    "within": {
+      "type": "number"
+    },
+    "side": {
+      "type": "string",
+      "enum": [
+        "F",
+        "B"
+      ]
+    },
+    "rot": {
+      "type": "array"
+    },
+    "dry_run": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "ref",
+    "near"
+  ]
+}
+```
+
+### route
+
+Route the named ordinary nets; mains, hazardous and fast nets are refused.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "nets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "width": {
+      "type": "number"
+    },
+    "layers": {
+      "type": "array"
+    },
+    "vias": {
+      "type": "boolean"
+    },
+    "dry_run": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "nets"
+  ]
+}
+```
+
+### history
+
+List saved design steps or diff two of them (undo is the user's: /boardwright:pcb-undo).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "diff"
+      ]
+    },
+    "count": {
+      "type": "integer"
+    },
+    "a": {
+      "type": "string"
+    },
+    "b": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### plan
+
+Routing plan: show, propose a plan, draw it on the board or verify tracks (approval is the user's).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "show",
+        "propose",
+        "draw",
+        "verify"
+      ]
+    },
+    "plan": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### fab
+
+Factory rules: list the factories, check the board against one, or write its limits to the rules file.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "check",
+        "write"
+      ]
+    },
+    "factory": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### lifecycle
+
+Lifecycle, stock, price: LCSC for the BOM (mpn=C-number: one part), or source=digikey for mpn or the BOM; datasheet=true saves the PDF.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "refresh": {
+      "type": "boolean"
+    },
+    "offline": {
+      "type": "boolean"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "lcsc",
+        "digikey"
+      ]
+    },
+    "mpn": {
+      "type": "string"
+    },
+    "datasheet": {
+      "type": "boolean"
+    },
+    "force": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
+### diagnostics
+
+Local diagnostics: status, build the report, or export the zip (consent is the user's).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "status",
+        "report",
+        "export"
+      ]
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### engine
+
+The deterministic place-and-route engine: status, leftovers (last run) or run.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "status",
+        "leftovers",
+        "run"
+      ]
+    },
+    "args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### setup
+
+New project folder (project = the folder, name optional), update its scripts, or doctor (setup check).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "new",
+        "update",
+        "doctor"
+      ]
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### digest
+
+Short text summary of the board: summary, parts, nets, unrouted, near [REF, mm], net [NAME], area [x1,y1,x2,y2].
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "section": {
+      "type": "string",
+      "enum": [
+        "summary",
+        "parts",
+        "nets",
+        "unrouted",
+        "near",
+        "net",
+        "area",
+        "all"
+      ]
+    },
+    "args": {
+      "type": "array"
+    }
+  }
+}
+```
+
+### export
+
+Write files: release (fab/, only if all gates pass), sim, precompliance, parts register, datasheet index.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "release",
+        "sim",
+        "precompliance",
+        "parts",
+        "datasheets"
+      ]
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "all": {
+      "type": "boolean"
+    },
+    "pages": {
+      "type": "string"
+    },
+    "force": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+```
+
+### guide
+
+Boardwright's instructions: 'boardwright' (pipeline), a step (pcb-run, pcb-gates...) or a reference; 'list' lists them.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "name": {
+      "type": "string"
+    },
+    "part": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name"
+  ]
+}
+```
+
+### read
+
+Read a project text file (PROJECT.md, reports/*.md, boardwright.json...).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project folder (default: working dir)."
+    },
+    "path": {
+      "type": "string"
+    },
+    "part": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "path"
+  ]
+}
+```

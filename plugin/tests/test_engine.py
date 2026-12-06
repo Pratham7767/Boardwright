@@ -118,7 +118,7 @@ def main():
         p = fresh(tmp, "b", ["/USB_DP", "/USB_DM", "/CC1"])
         rc, out, secs = run([p, "run"])
         cu = copper(p)
-        check(f"(b) run exits 1 ({secs:.0f} s)", rc == 1, out[-600:])
+        check(f"(b) run exits 0: leftovers, no new DRC error ({secs:.0f} s)", rc == 0, out[-600:])
         check("(b) /CC1 routed", "/CC1" in cu and cu["/CC1"][0] > 0, str(cu.get("/CC1")))
         check("(b) USB nets have no tracks", not cu.get("/USB_DP", [0])[0] and not cu.get("/USB_DM", [0])[0],
               str(cu))

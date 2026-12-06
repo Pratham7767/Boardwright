@@ -18,7 +18,7 @@ CHECKS (rows: id | severity | item | measured | limit | note)
  B7 paste layers in the gerber export
 Components in the schematic but not on the board are listed once (B0, INFO) and skipped by geometric checks.
 Config keys ("block"): decoupling_max_mm, protection_max_mm, protection_refs, crystal_stray_pf, i2c_mode,
- i2c_bus_pf, i2c_vcc, currents, width_mm_per_amp.
+ i2c_bus_pf, i2c_vcc, currents, copper_oz, temp_rise_c (width_mm_per_amp is no longer used; see B5).
 Notes on heuristics: X-prefixed refs count as crystals only when the part has at most 4 pins; nets named
  SCLK are not treated as I2C SCL; a configured block.i2c_vcc overrides the Vcc parsed from the rail name.
 """
@@ -43,6 +43,7 @@ for _s in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_gates import find_kicad_cli  # noqa: E402
+from bw_project import kicad_files  # noqa: E402
 
 HEADER = ("Rule sources: TI SLVA689 (I2C), TI AN-1229 (track width), RP2040 hardware design guide (crystal), "
           "plugin EMC guide values (protection distance). Defaults marked 'default' are engineering "
@@ -63,8 +64,12 @@ DEFAULTS = {
     "i2c_bus_pf": 100.0,
     "i2c_vcc": None,
     "currents": None,
-    "width_mm_per_amp": 0.305,
+    "copper_oz": None,        # None: the board's stackup thickness, else 1 oz
+    "temp_rise_c": 10.0,
 }
+RETIRED = ("width_mm_per_amp",)      # the old linear rule; accepted in boardwright.json, ignored
+MIL_MM = 0.0254
+OZ_MIL = 1.378                      # 1 oz/ft2 copper, in mil
 I2C_MODES = {"standard": (1000e-9, 0.003), "fast": (300e-9, 0.003), "fast-plus": (120e-9, 0.020)}
 
 
@@ -148,7 +153,7 @@ def vcc_from_name(name):
 def find_stem(project):
     stems = set()
     for pattern in ("*.kicad_pro", "*.kicad_pcb"):
-        found = sorted(project.glob(pattern))
+        found = kicad_files(project, pattern[1:])      # not KiCad's _autosave-* / backup files
         if len(found) > 1:
             raise SetupError(f"more than one {pattern} in {project}; cannot pick the project")
         stems.update(p.stem for p in found)
@@ -238,7 +243,7 @@ def load_config(project):
     path = project / "boardwright.json"
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
             raise SetupError(f"cannot read {path.name}: {exc}")
         blk = data.get("block") if isinstance(data, dict) else None
@@ -246,15 +251,23 @@ def load_config(project):
             if not isinstance(blk, dict):
                 raise SetupError("boardwright.json: 'block' must be an object")
             for k, v in blk.items():
+                if k in RETIRED:
+                    cfg["retired_width_mm_per_amp"] = v
+                    continue
                 if k not in DEFAULTS:
                     raise SetupError(f"boardwright.json block: unknown key '{k}' (known: {sorted(DEFAULTS)})")
                 cfg[k] = v
                 src[k] = "config"
-    for k in ("decoupling_max_mm", "protection_max_mm", "crystal_stray_pf", "i2c_bus_pf", "width_mm_per_amp"):
+    for k in ("decoupling_max_mm", "protection_max_mm", "crystal_stray_pf", "i2c_bus_pf", "temp_rise_c"):
         v = cfg[k]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or (k in ("i2c_bus_pf", "width_mm_per_amp") and v == 0):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or (k in ("i2c_bus_pf", "temp_rise_c") and v == 0):
             raise SetupError(f"block.{k} must be a positive number, got {v!r}")
         cfg[k] = float(v)
+    if cfg["copper_oz"] is not None:
+        v = cfg["copper_oz"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise SetupError(f"block.copper_oz must be a positive number (oz), got {v!r}")
+        cfg["copper_oz"] = float(v)
     if cfg["i2c_mode"] not in I2C_MODES:
         raise SetupError(f"block.i2c_mode must be one of {sorted(I2C_MODES)}, got {cfg['i2c_mode']!r}")
     if cfg["i2c_vcc"] is not None and (isinstance(cfg["i2c_vcc"], bool) or not isinstance(cfg["i2c_vcc"], (int, float))
@@ -273,6 +286,17 @@ def load_config(project):
 
 
 # ------------------------------------------------------------ board access
+def stackup_copper_mm(text):
+    """{"outer": mm or None, "inner": mm or None}: the copper thickness the .kicad_pcb stackup states for the
+    outer layers (F.Cu, B.Cu) and for the inner ones (the first one stated)."""
+    out = {"outer": None, "inner": None}
+    for m in re.finditer(r'\(layer\s+"([^"]+)"\s*\(type\s+"copper"\)\s*\(thickness\s+([0-9.]+)\)', text):
+        key = "outer" if m.group(1) in ("F.Cu", "B.Cu") else "inner"
+        if out[key] is None and float(m.group(2)) > 0:
+            out[key] = float(m.group(2))
+    return out
+
+
 class Board:
     def __init__(self, pcb_path):
         import pcbnew
@@ -295,7 +319,12 @@ class Board:
                 q = t.GetPosition()
                 self.vias.append((t.GetNetname(), q.x / MM, q.y / MM))
             else:
-                self.tracks.append((t.GetNetname(), t.GetWidth() / MM))
+                self.tracks.append((t.GetNetname(), t.GetWidth() / MM,
+                                    t.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu)))
+        try:      # copper thickness from the board file's stackup (pcbnew's Python API does not expose it)
+            self.copper_mm = stackup_copper_mm(Path(pcb_path).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            self.copper_mm = {"outer": None, "inner": None}
 
     def placed(self, ref):
         return ref in self.pads
@@ -595,14 +624,36 @@ def resolve_net(board, name):
     return None
 
 
+def ipc2221_width_mm(amps, outer, copper_mm, rise_c=10.0):
+    """Track width in mm that carries `amps` with a `rise_c` temperature rise, from the IPC-2221 power law
+    I = k * dT^0.44 * A^0.725 (I in A, dT in C, A the copper cross-section in square mils; k = 0.048 on an
+    outer layer, 0.024 on an inner one). The constants are as commonly published; this script has not checked
+    them against the standard's text."""
+    k = 0.048 if outer else 0.024
+    area_mil2 = (amps / (k * rise_c ** 0.44)) ** (1.0 / 0.725)
+    return area_mil2 / (copper_mm / MIL_MM) * MIL_MM
+
+
+def copper_thickness(cfg, board, outer):
+    """(mm, source) of the copper on this layer kind: block.copper_oz, else the board's stackup, else 1 oz."""
+    if cfg.get("copper_oz"):
+        return cfg["copper_oz"] * OZ_MIL * MIL_MM, "block.copper_oz"
+    st = getattr(board, "copper_mm", {}).get("outer" if outer else "inner")
+    if st:
+        return st, "board stackup"
+    return OZ_MIL * MIL_MM, "assumed 1 oz"
+
+
 def check_b5(R, board, cfg, src):
-    per = cfg["width_mm_per_amp"]
     cur = cfg["currents"]
-    wsrc = src["width_mm_per_amp"]
-    minw = {}
-    for n, w in board.tracks:
-        if n and (n not in minw or w < minw[n]):
-            minw[n] = w
+    rise = cfg["temp_rise_c"]
+    minw = {}                                  # (net, outer?) -> thinnest track
+    for n, w, outer in board.tracks:
+        if n and ((n, outer) not in minw or w < minw[(n, outer)]):
+            minw[(n, outer)] = w
+    if cfg.get("retired_width_mm_per_amp") is not None:
+        R.add("B5", "INFO", "block.width_mm_per_amp", "ignored", "-",
+              "the linear rule is replaced by the IPC-2221 formula; set block.copper_oz and block.temp_rise_c instead")
     if cur:
         resolved = OrderedDict()
         for name, amps in cur.items():
@@ -611,23 +662,31 @@ def check_b5(R, board, cfg, src):
                 raise SetupError(f"block.currents: net '{name}' does not exist on the board")
             resolved[r] = (name, amps)
         for net, (name, amps) in resolved.items():
-            req = amps * per
-            lim = f">= {req:.3f} mm = {amps:g} A x {per:g} mm/A ({wsrc})"
-            note = "TI AN-1229 s6.1, valid for the conditions stated there" + ("; default" if wsrc == "default" else "")
-            if net not in minw:
-                R.add("B5", "WARN", net, "no tracks", lim, "no track on this net (copper may be a zone); width not measured. " + note, wsrc)
-            else:
-                w = minw[net]
-                R.add("B5", "WARN" if w < req - 1e-9 else "INFO", net, f"min {w:.3f} mm", lim, note, wsrc)
+            kinds = [o for o in (True, False) if (net, o) in minw]
+            if not kinds:
+                lim = f"IPC-2221, {amps:g} A, {rise:g} C rise"
+                R.add("B5", "WARN", net, "no tracks", lim,
+                      "no track on this net (copper may be a zone); width not measured", src["temp_rise_c"])
+                continue
+            for outer in kinds:
+                t_mm, tsrc = copper_thickness(cfg, board, outer)
+                req = ipc2221_width_mm(amps, outer, t_mm, rise)
+                w = minw[(net, outer)]
+                where = "outer" if outer else "inner"
+                lim = (f">= {req:.3f} mm = IPC-2221, {amps:g} A, {where} layer, {t_mm / (OZ_MIL * MIL_MM):.2g} oz "
+                       f"({tsrc}), {rise:g} C rise ({src['temp_rise_c']})")
+                R.add("B5", "WARN" if w < req - 1e-9 else "INFO", net, f"min {w:.3f} mm {where}", lim,
+                      "IPC-2221 power law for a track in free air; copper pours, vias and a thinner "
+                      "neck-down are not modelled", src["temp_rise_c"])
     else:
         rows = []
-        for net, w in minw.items():
+        for (net, outer), w in minw.items():
             classes = board.netclass_names(net)
             if any(c != "Default" for c in classes):
                 rows.append((w, net))
         rows.sort()
         txt = ", ".join(f"{n} {w:.2f}" for w, n in rows[:5]) or "none (no tracks in non-Default net classes)"
-        R.add("B5", "INFO", "five thinnest non-Default-class nets", txt, f"{per:g} mm/A ({wsrc})",
+        R.add("B5", "INFO", "five thinnest non-Default-class nets", txt, "IPC-2221 (no currents set)",
               "no currents configured (block.currents); width values in mm")
 
 
@@ -756,6 +815,8 @@ def main(argv):
         print(__doc__)
         return 2
     project = Path(args[0]).resolve()
+    for _ext in (".json", ".md"):        # a setup error below must not leave the previous run's pass
+        (project / "reports" / ("block-check" + _ext)).unlink(missing_ok=True)
     R = Rows()
     try:
         if not project.is_dir():

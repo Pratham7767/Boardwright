@@ -26,20 +26,27 @@
 It is free and open source. It never orders, uploads or publishes anything for you.
 
 <p align="center">
-  <img src="docs/img/board-3d.png" alt="A USB sensor board designed with Boardwright, 3D view" width="49%">
-  <img src="docs/guide/img/chat-night-chat.png" alt="The Boardwright chat window inside KiCad" width="24%">
+  <img src="docs/img/kicad-chat.png" alt="KiCad's PCB Editor with the Boardwright chat docked on the right, answering where the board stands" width="100%">
 </p>
-<p align="center"><sub>Left: <a href="examples/usb-sensor-test">the example board</a>, made from a one-line idea to factory files. Right: the chat window docked to KiCad's PCB Editor.</sub></p>
+<p align="center"><sub>A real session: KiCad 10's PCB Editor with <a href="examples/usb-sensor-test">the example board</a>, and the Boardwright chat docked beside it, answering "Where does this board stand?"</sub></p>
+
+<p align="center">
+  <img src="docs/img/studio.png" alt="Boardwright Studio: readiness, stage chips, next steps and the live schematic" width="66%">
+  <img src="docs/img/board-3d.png" alt="The example board in 3D" width="32%">
+</p>
+<p align="center"><sub>Left: Boardwright Studio, one window with readiness, next steps and a schematic that refreshes when KiCad saves. Right: the example board, from a one-line idea to factory files.</sub></p>
 
 ## What it does
 
 - **Eight gated stages** from an idea to factory files: spec, parts, power, schematic, layout, EMC, BOM, release.
 - **Checks you can trust**: KiCad's ERC and DRC at every stage, plus safety distances for mains boards, high-speed and impedance checks, EMC layout rules, factory limits and part lifecycle. No check can be switched off to make it pass.
+- **PCB style check**: odd angles, sharp corners, stair-steps and stubs, circled on a picture of the board.
+- **Boardwright Studio**: readiness, next steps, schematic, PCB and 3D views that refresh when you save, a printable case, firmware pins, share and download.
 - **A routing engine** that routes the board on your computer, without using tokens, and keeps only copper that passes the checks.
 - **Inside KiCad**: a chat button on the PCB Editor's toolbar, live edits you can watch, and undo for every step.
 - **Cheap models do the work, the strongest one checks it** before a stage counts.
 - **Claude or ChatGPT**: Claude Code or OpenAI's Codex CLI, in the terminal or the KiCad chat window. At a plan limit you choose: the other AI, [OmniRoute](docs/INSTALL.md#when-a-plans-limit-is-reached) (other providers, lower quality), or wait for the reset.
-- **An MCP server** with 15 tools, for Claude Code, Codex, Cursor, Claude Desktop or any other MCP client.
+- **An MCP server** with 17 tools, for Claude Code, Codex, Cursor, Claude Desktop or any other MCP client.
 
 <p align="center">
   <img src="docs/img/stages.svg" alt="The eight stages, each ending in a gate" width="100%">
@@ -64,8 +71,10 @@ The installer asks one question, installs whatever is missing (KiCad, Claude Cod
 Using ChatGPT? Install [Codex CLI](docs/INSTALL.md#claude-or-chatgpt), sign in, and run `boardwright setup-codex`. Only want the tools for another MCP client?
 
 ```bash
-uvx --from git+https://github.com/Pratham7767/Boardwright@v0.9.0 boardwright-mcp
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
 ```
+
+Want another AI tool (ChatGPT, Codex, Cursor) to learn Boardwright? Give it [llms.txt](llms.txt) (short index) or [llms-full.txt](llms-full.txt) (all docs, skills and MCP tools in one file).
 
 Everything else, including updating and removing: [docs/INSTALL.md](docs/INSTALL.md).
 

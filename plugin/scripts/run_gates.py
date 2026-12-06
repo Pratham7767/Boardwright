@@ -32,7 +32,41 @@ for _s in (sys.stdout, sys.stderr):
             pass
 
 
-def find_kicad_cli():
+def _version_key(name):
+    """'10.0' -> (10, 0): a numeric sort key (text order puts 9.0 above 10.0). Non-numbers sort last."""
+    parts = re.findall(r"\d+", name)
+    return tuple(int(x) for x in parts) if parts else ()
+
+
+def _board_version_major(project):
+    """KiCad major version that saved the board, from the .kicad_pcb header '(generator_version "10.0")'."""
+    if not project:
+        return None
+    for pcb in sorted(Path(project).glob("*.kicad_pcb")):
+        try:
+            head = pcb.read_text("utf-8", errors="replace")[:600]
+        except OSError:
+            continue
+        m = re.search(r'\(generator_version\s+"?(\d+)', head)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _version_dirs(root, project=None):
+    """Version folders under root: the one that saved the board first, then newest to oldest (numeric order)."""
+    try:
+        dirs = [d for d in root.iterdir() if d.is_dir()]
+    except OSError:
+        return []
+    dirs.sort(key=lambda d: _version_key(d.name), reverse=True)
+    major = _board_version_major(project or os.environ.get("BW_PROJECT_DIR") or Path.cwd())
+    if major is not None:
+        dirs.sort(key=lambda d: (_version_key(d.name)[:1] != (major,)))     # stable: keeps newest-first inside
+    return dirs
+
+
+def find_kicad_cli(project=None):
     env = os.environ.get("KICAD_CLI")
     if env:
         return env
@@ -50,8 +84,7 @@ def find_kicad_cli():
             root = Path(f"{letter}:/KiCad")
             if root.is_dir():
                 candidates.append(root / "bin" / "kicad-cli.exe")
-                for ver in sorted(root.iterdir(), reverse=True):
-                    candidates.append(ver / "bin" / "kicad-cli.exe")
+                candidates += [ver / "bin" / "kicad-cli.exe" for ver in _version_dirs(root)]
     # A portable or custom install: look for bin/kicad-cli(.exe) in a parent folder of this script.
     for parent in Path(__file__).resolve().parents:
         for exe in ("kicad-cli.exe", "kicad-cli"):
@@ -60,8 +93,7 @@ def find_kicad_cli():
         if root:
             kicad = Path(root) / "KiCad"
             if kicad.is_dir():
-                for ver in sorted(kicad.iterdir(), reverse=True):
-                    candidates.append(ver / "bin" / "kicad-cli.exe")
+                candidates += [ver / "bin" / "kicad-cli.exe" for ver in _version_dirs(kicad)]
     candidates.append(Path("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"))
     for c in candidates:
         if c.exists():
@@ -100,10 +132,73 @@ def result(name, status, detail=""):
 CRITICAL_DRC = {"clearance", "shorting_items", "unconnected_items", "tracks_crossing", "copper_edge_clearance",
                 "hole_clearance", "hole_to_hole", "annular_width", "via_diameter", "track_width",
                 "drill_out_of_range", "creepage", "items_not_allowed", "malformed_courtyard", "invalid_outline",
-                "zones_intersect", "net_conflict"}
+                "zones_intersect", "net_conflict",
+                # board versus schematic: a footprint missing, extra or twice, or a changed library footprint
+                "missing_footprint", "extra_footprint", "duplicate_footprints", "lib_footprint_mismatch",
+                "footprint_symbol_mismatch", "courtyards_overlap"}
 CRITICAL_ERC = {"pin_not_connected", "pin_not_driven", "power_pin_not_driven", "pin_to_pin", "wire_dangling",
                 "global_label_dangling", "label_dangling", "duplicate_reference", "endpoint_off_grid",
                 "multiple_net_names", "net_not_bus_member", "different_unit_net"}
+# Of those, the ones KiCad itself ships as "warning" (as a new KiCad 9/10 project writes them). Every other one
+# ships as "error", so a project that has it at "warning" has lowered it, and its findings would pass the gate.
+DEFAULT_WARNING = {"hole_to_hole", "net_conflict", "pin_to_pin", "endpoint_off_grid", "multiple_net_names",
+                   "net_not_bus_member", "missing_footprint", "extra_footprint", "duplicate_footprints",
+                   "lib_footprint_mismatch", "footprint_symbol_mismatch"}
+# DRC warnings that fail the gate anyway: touching drills and a board net that differs from the schematic
+# are real faults although KiCad ships them as warnings.
+DRC_WARNING_FAILS = {"hole_to_hole", "net_conflict"}
+
+
+def must_fail_types(is_drc):
+    """Violation types whose warnings count as errors in the DRC/ERC gate."""
+    crit = CRITICAL_DRC if is_drc else CRITICAL_ERC
+    return (crit - DEFAULT_WARNING) | (DRC_WARNING_FAILS if is_drc else set())
+
+
+def promoted_warnings(node, types):
+    """How many warnings in a kicad-cli report are of TYPES (counted as errors by the gate)."""
+    found = []
+    _walk(node, found)
+    return sum(1 for v in found if v.get("severity") == "warning" and v.get("type") in types)
+
+
+def _exclusion_type(entry):
+    """The rule name of a .kicad_pro exclusion string ('clearance|x|y|uuid|uuid' -> 'clearance')."""
+    return str(entry).split("|", 1)[0].strip() or "?"
+
+
+def exclusion_counts(pro):
+    """{'drc': {type: n}, 'erc': {type: n}} of the violations excluded by hand in a loaded .kicad_pro."""
+    board = (pro.get("board") or {}).get("design_settings") or {}
+    out = {"drc": {}, "erc": {}}
+    for kind, entries in (("drc", board.get("drc_exclusions") or []),
+                          ("erc", (pro.get("erc") or {}).get("erc_exclusions") or [])):
+        for e in entries:
+            t = _exclusion_type(e)
+            out[kind][t] = out[kind].get(t, 0) + 1
+    return out
+
+
+def accepted_exclusions(project):
+    """The user's recorded acceptance: boardwright.json "accepted_exclusions": {"drc": {type: n}, "erc": {...}}."""
+    try:
+        raw = (json.loads((Path(project) / "boardwright.json").read_text("utf-8-sig")) or {}).get("accepted_exclusions")
+    except (OSError, ValueError, AttributeError):
+        return {"drc": {}, "erc": {}}
+    out = {"drc": {}, "erc": {}}
+    if isinstance(raw, dict):
+        for kind in out:
+            sub = raw.get(kind)
+            if isinstance(sub, dict):
+                out[kind] = {str(t): n for t, n in sub.items() if isinstance(n, int) and not isinstance(n, bool)}
+    return out
+
+
+def unaccepted_exclusions(project, pro):
+    """Exclusions the user has not accepted: list of (kind, type, found, accepted)."""
+    found, ok = exclusion_counts(pro), accepted_exclusions(project)
+    return [(k, t, n, ok[k].get(t, 0)) for k in ("drc", "erc") for t, n in sorted(found[k].items())
+            if n > ok[k].get(t, 0)]
 
 
 def switched_off_checks(project, stem):
@@ -114,21 +209,123 @@ def switched_off_checks(project, stem):
         return result("Checks switched off", "note", "the .kicad_pro could not be read")
     board = (pro.get("board") or {}).get("design_settings") or {}
     erc = pro.get("erc") or {}
-    drc_off = sorted(k for k, v in (board.get("rule_severities") or {}).items() if v == "ignore")
-    erc_off = sorted(k for k, v in (erc.get("rule_severities") or {}).items() if v == "ignore")
+    drc_sev = board.get("rule_severities") or {}
+    erc_sev = erc.get("rule_severities") or {}
+    drc_off = sorted(k for k, v in drc_sev.items() if v == "ignore")
+    erc_off = sorted(k for k, v in erc_sev.items() if v == "ignore")
     bad = [f"DRC {k}" for k in drc_off if k in CRITICAL_DRC] + [f"ERC {k}" for k in erc_off if k in CRITICAL_ERC]
+    # a must-run check KiCad ships as "error", lowered to "warning" (or anything else that is not an error)
+    lowered = [f"DRC {k}" for k, v in sorted(drc_sev.items())
+               if k in CRITICAL_DRC - DEFAULT_WARNING and v not in ("error", "ignore")]
+    lowered += [f"ERC {k}" for k, v in sorted(erc_sev.items())
+                if k in CRITICAL_ERC - DEFAULT_WARNING and v not in ("error", "ignore")]
     excl = len(board.get("drc_exclusions") or []) + len(erc.get("erc_exclusions") or [])
-    if bad:
-        return result("Checks switched off", "fail",
-                      "the project ignores checks that must run: " + ", ".join(bad) +
+    pending = unaccepted_exclusions(project, pro)
+    if bad or lowered:
+        why = []
+        if bad:
+            why.append("the project ignores checks that must run: " + ", ".join(bad))
+        if lowered:
+            why.append("the project lowered checks that must be errors to warnings: " + ", ".join(lowered))
+        return result("Checks switched off", "fail", "; ".join(why) +
                       " (Board Setup / Schematic Setup > Violation Severity: set them back to error)")
+    if pending:
+        found = exclusion_counts(pro)
+        want = {k: dict(sorted(found[k].items())) for k in ("drc", "erc") if found[k]}
+        listing = ", ".join(f"{k.upper()} {t} x{n}" for k, t, n, _a in pending)
+        return result("Checks switched off", "fail",
+                      f"{excl} violation(s) excluded by hand in the project, not yet accepted by you: {listing}. "
+                      "Hand-made exclusions hide real findings, so only YOU can accept them (the AI must not). "
+                      "Open each one in KiCad (right-click > Remove exclusion if it is not justified), or, if you "
+                      "accept them, write this in boardwright.json yourself: "
+                      f'"accepted_exclusions": {json.dumps(want, sort_keys=True)}')
     other = [f"DRC {k}" for k in drc_off] + [f"ERC {k}" for k in erc_off]
-    detail = (f"{excl} violation(s) excluded by hand in the project; " if excl else "") + \
+    detail = (f"{excl} violation(s) excluded by hand, accepted by you in boardwright.json; " if excl else "") + \
         ("ignored: " + ", ".join(other) if other else "none")
     return result("Checks switched off", "note" if excl or other else "pass", detail)
 
 
+# ---------------------------------------------------------------- unsaved edits in KiCad
+def editor_state(project):
+    """Every gate reads the files on disk. A KiCad autosave newer than its saved file means edits on screen that
+    are not saved (the gates would describe an older design): that fails. A lock file alone is a note."""
+    name = "KiCad unsaved edits"
+    project = Path(project)
+    unsaved = []
+    try:
+        for a in project.glob("_autosave-*"):
+            saved = project / a.name[len("_autosave-"):]
+            if a.is_file() and saved.is_file() and a.stat().st_mtime > saved.stat().st_mtime:
+                unsaved.append(saved.name)
+        locks = sorted(f.name for f in project.glob("~*.lck"))
+    except OSError:
+        return result(name, "note", "could not look for KiCad's autosave and lock files")
+    if unsaved:
+        return result(name, "FAIL", "KiCad's autosave is newer than the saved file for " + ", ".join(sorted(unsaved)) +
+                      ": there are unsaved edits, so these gates would describe an older design. Save in KiCad "
+                      "(File > Save), then run the gates again")
+    if locks:
+        return result(name, "note", "KiCad has the project open (" + ", ".join(locks) + "); the gates read the "
+                      "saved files only. Save everything first if you changed something")
+    return result(name, "pass", "no KiCad lock file and no autosave newer than the saved files")
+
+
 # ---------------------------------------------------------------- rule guard
+def ns_board_rules(pro):
+    """The board's minimum rules (mm) from a .kicad_pro, {} when unreadable."""
+    try:
+        d = json.loads(Path(pro).read_text("utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    r = ((d.get("board") or {}).get("design_settings") or {}).get("rules")
+    return r if isinstance(r, dict) else {}
+
+
+def _balanced(text, start):
+    """The text from the '(' at START to its matching ')' (or to the end)."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return text[start:]
+
+
+def weakening_rules(dru, board_min):
+    """Problems in a .kicad_dru that switch a check off or lower it below the board's own minimum:
+    '(severity ignore)' and '(constraint clearance (min X))' with X under the board minimum clearance
+    (a later rule wins over the board setting, so such a rule loosens the DRC for the nets it matches)."""
+    try:
+        text = Path(dru).read_text("utf-8", errors="replace")
+    except OSError:
+        return []
+    text = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    out = []
+    for m in re.finditer(r'\(rule\s+("[^"]*"|[^\s()]+)', text):
+        body = _balanced(text, m.start())
+        name = m.group(1).strip('"')
+        if re.search(r"\(severity\s+ignore\s*\)", body):
+            out.append(f"rule '{name}' has (severity ignore): it switches a check off")
+        for c in re.finditer(r"\(constraint\s+clearance\b", body):
+            cons = _balanced(body, c.start())
+            mm = re.search(r"\(min\s+(-?[\d.]+)\s*(mm|mil|in)?\s*\)", cons)
+            if not mm:
+                continue
+            try:
+                val = float(mm.group(1))
+            except ValueError:
+                continue
+            val *= {"mil": 0.0254, "in": 25.4}.get(mm.group(2) or "mm", 1.0)
+            floor = board_min if isinstance(board_min, (int, float)) and board_min > 0 else 1e-9
+            if val + 1e-9 < floor:
+                out.append(f"rule '{name}' lowers the clearance to {val:g} mm, under the board minimum "
+                           f"{floor if floor > 1e-6 else 0:g} mm")
+    return out
+
+
 def rule_guard(project, stem):
     """Check that every net class used by a custom DRC rule exists and has members."""
     pro = project / f"{stem}.kicad_pro"
@@ -175,15 +372,20 @@ def rule_guard(project, stem):
     except Exception as exc:          # the pattern count below still applies
         print(f"  (rule guard: could not match net-class patterns to board nets: {exc})")
     for cls in sorted(used):
+        if cls == "Default":                # every net is in Default: it needs no pattern of its own
+            continue
         if cls not in defined:
             problems.append(f"'{cls}' used by a rule but not defined in the project")
         elif members.get(cls, 0) == 0:
             problems.append(f"'{cls}' has no patterns or assignments (rule never fires)")
         elif matched is not None and matched.get(cls, 0) == 0:
             problems.append(f"'{cls}' has patterns but they match no net on the board (rule never fires)")
+    if dru.exists():
+        board_min = ((ns_board_rules(pro) or {}).get("min_clearance"))
+        problems += weakening_rules(dru, board_min)
     if cfg.exists():
         try:
-            expect = json.loads(cfg.read_text(encoding="utf-8")).get("expect_netclass_patterns")
+            expect = json.loads(cfg.read_text(encoding="utf-8-sig")).get("expect_netclass_patterns")
         except (OSError, ValueError) as exc:
             return result("Rule guard", "tool-error", f"cannot read {cfg.name}: {exc}")
         if isinstance(expect, int) and not isinstance(expect, bool) and len(patterns) != expect:
@@ -205,9 +407,12 @@ def erc_gate(cli, sch, reports):
                 "--exit-code-violations", "-o", report, sch])
     if proc.returncode not in (0, 5) or not report.exists():
         return result("ERC", "tool-error", (proc.stderr or proc.stdout).strip()[:500])
-    c = count_violations(json.loads(report.read_text(encoding="utf-8")))
-    return result("ERC", "pass" if c["error"] == 0 else "FAIL",
-                  f"{c['error']} errors, {c['warning']} warnings")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    c = count_violations(data)
+    hard = promoted_warnings(data, must_fail_types(False))
+    return result("ERC", "pass" if c["error"] == 0 and hard == 0 else "FAIL",
+                  f"{c['error']} errors, {c['warning']} warnings"
+                  + (f" ({hard} of them on checks that must be errors)" if hard else ""))
 
 
 def drc_gate(name, cli, pcb, report, extra=()):
@@ -222,10 +427,12 @@ def drc_gate(name, cli, pcb, report, extra=()):
     c = count_violations(data.get("violations", []))
     unconnected = len(data.get("unconnected_items") or [])
     parity = len(data.get("schematic_parity") or [])
-    ok = c["error"] == 0 and unconnected == 0 and parity == 0
+    hard = promoted_warnings(data.get("violations", []), must_fail_types(True))
+    ok = c["error"] == 0 and hard == 0 and unconnected == 0 and parity == 0
     return result(name, "pass" if ok else "FAIL",
-                  f"{c['error']} errors, {c['warning']} warnings, "
-                  f"{unconnected} unconnected, {parity} parity")
+                  f"{c['error']} errors, {c['warning']} warnings"
+                  + (f" ({hard} of them on checks that must be errors)" if hard else "")
+                  + f", {unconnected} unconnected, {parity} parity")
 
 
 # -------------------------------------------------------------- compact detail
@@ -259,8 +466,9 @@ def report_entries(path, is_drc):
     data = json.loads(path.read_text(encoding="utf-8"))
     found = []
     _walk(data.get("violations", []) if is_drc else data, found)
-    errors = [v for v in found if v["severity"] == "error"]
-    warnings = [v for v in found if v["severity"] == "warning"]
+    hard = must_fail_types(is_drc)
+    errors = [v for v in found if v["severity"] == "error" or v.get("type") in hard]
+    warnings = [v for v in found if v["severity"] == "warning" and v.get("type") not in hard]
     if is_drc:
         for key in ("unconnected_items", "schematic_parity"):
             for v in data.get(key) or []:
@@ -317,6 +525,11 @@ def copy_project(project, dest):
                             ignore=shutil.ignore_patterns("__pycache__", "*.lck"))
 
 
+# what kicad-cli writes into fab/gerbers (the new run replaces these; any other file there is the user's)
+GENERATED_SUFFIXES = {".gbr", ".gbrjob", ".drl", ".pdf", ".gtl", ".gbl", ".gto", ".gbo", ".gts", ".gbs", ".gtp",
+                      ".gbp", ".gm1", ".gko", ".g1", ".g2", ".g3", ".g4", ".g5", ".g6"}
+
+
 def copper_layers(pcb):
     text = pcb.read_text(encoding="utf-8", errors="replace")
     m = re.search(r"\(layers\b(.*?)\n\t\)", text, re.S)
@@ -324,7 +537,7 @@ def copper_layers(pcb):
     names = re.findall(r'\(\d+\s+"([^"]+\.Cu)"\s+(?:signal|power|mixed|jumper)', block)
     order = ["F.Cu"] + sorted((n for n in names if n.startswith("In")),
                               key=lambda n: int(re.match(r"In(\d+)", n).group(1))) + ["B.Cu"]
-    return [n for n in order if n in names] or ["F.Cu", "B.Cu"]
+    return [n for n in order if n in names]     # [] when the layer table cannot be read: never guess 2 layers
 
 
 def export_all(cli, project, stem, sch, pcb_orig, reports):
@@ -343,22 +556,26 @@ def export_all(cli, project, stem, sch, pcb_orig, reports):
         gdir = fab / "gerbers"
         if fab.is_symlink() or gdir.is_symlink():
             raise RuntimeError("fab/ or fab/gerbers is a link to another folder; nothing is deleted or written there")
-        gdir.mkdir(parents=True, exist_ok=True)
-        for f in gdir.iterdir():
-            if f.is_file():
-                f.unlink()
-        layers = copper_layers(pcb) + ["F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen",
+        # export into a scratch folder first: a failed export must not leave fab/gerbers empty beside an old zip
+        gnew = tmpd / "gerbers-new"
+        gnew.mkdir()
+        cu = copper_layers(pcb)
+        if "F.Cu" not in cu or "B.Cu" not in cu:
+            results.append(result("Gerbers", "tool-error", "cannot read the copper layers from the board's layer table; "
+                                  "nothing exported (a 4-layer board would lose its inner layers)"))
+            return results
+        layers = cu + ["F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen",
                                        "F.Mask", "B.Mask", "Edge.Cuts"]
         pos = fab / f"{stem}-pos.csv"
         bom = fab / f"{stem}-bom.csv"
         pdf = fab / f"{stem}-schematic.pdf"
         zpath = fab / f"{stem}-gerbers.zip"
         steps = [
-            ("Gerbers", [cli, "pcb", "export", "gerbers", "-o", gdir, "--layers",
-                         ",".join(layers), pcb], gdir),
-            ("Drill", [cli, "pcb", "export", "drill", "-o", gdir, "--format", "excellon",
-                       "--excellon-units", "mm", "--generate-map", "--map-format", "pdf",
-                       pcb], gdir),
+            ("Gerbers", [cli, "pcb", "export", "gerbers", "-o", gnew, "--layers",
+                         ",".join(layers), pcb], gnew),
+            ("Drill", [cli, "pcb", "export", "drill", "-o", gnew, "--format", "excellon",
+                       "--excellon-units", "mm", "--excellon-separate-th", "--generate-map", "--map-format", "pdf",
+                       pcb], gnew),
         ]
         for label, cmd, out in steps:
             proc = run(cmd)
@@ -368,10 +585,18 @@ def export_all(cli, project, stem, sch, pcb_orig, reports):
                                       (proc.stderr or proc.stdout).strip()[:300]))
                 return results
             results.append(result(label, "pass", f"{n} files in fab/gerbers"))
+        # both exports worked: now replace the files an earlier run made (by extension; a README or notes the
+        # user keeps in fab/gerbers stay) and install the new ones
+        gdir.mkdir(parents=True, exist_ok=True)
+        for f in gdir.iterdir():
+            if f.is_file() and f.suffix.lower() in GENERATED_SUFFIXES:
+                f.unlink()
+        new_files = sorted(f for f in gnew.iterdir() if f.is_file())
+        for f in new_files:
+            shutil.copy2(f, gdir / f.name)
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in sorted(gdir.iterdir()):
-                if f.is_file():
-                    z.write(f, f.name)
+            for f in new_files:
+                z.write(f, f.name)
         results.append(result("Gerber zip", "pass", f"{zpath.name}, {zpath.stat().st_size} bytes"))
         later = [
             ("Placement", [cli, "pcb", "export", "pos", "--format", "csv", "--units", "mm",
@@ -445,10 +670,13 @@ def fab_up_to_date(project):
     name = "Fab files up to date"
     fab = project / "fab"
     skip = {"fab", "reports", "scripts", ".git", ".boardwright", ".history"}
+    mine = ("-pos.csv", "-bom.csv", "-schematic.pdf", "-gerbers.zip", "-jlc-bom.csv", "-jlc-cpl.csv")
     try:
+        # only the files this tool writes: a README or notes someone put in fab/ must not fail the gate forever
         fab_files = [] if not fab.is_dir() else [
             (f.stat().st_mtime, f) for f in fab.rglob("*")
-            if f.is_file() and not f.name.startswith(".")]
+            if f.is_file() and not f.name.startswith(".")
+            and (f.name.endswith(mine) or (f.parent == fab / "gerbers" and f.suffix.lower() in GENERATED_SUFFIXES))]
         if not fab_files:
             return result(name, "note", "no fab files yet")
         design = []
@@ -488,7 +716,7 @@ def class_sizes(pcb):
     # vias in pads are the designer's choice unless the project says otherwise (boardwright.json
     # "engine": {"via_in_pad": false}); then each one is listed
     try:
-        cfg = json.loads((Path(pcb).parent / "boardwright.json").read_text("utf-8"))
+        cfg = json.loads((Path(pcb).parent / "boardwright.json").read_text("utf-8-sig"))
     except (OSError, ValueError):
         cfg = {}
     vip_ok = (cfg.get("engine") or {}).get("via_in_pad") is not False
@@ -502,8 +730,19 @@ def class_sizes(pcb):
     bad = json.loads(lines[-1])
     if not bad:
         return result("Net class sizes", "pass", "every track and via meets its net class")
-    return result("Net class sizes", "note", f"{len(bad)} net(s) below their class or with a via in a pad: " +
-                  "; ".join(f"{n} {w}" for n, w in list(bad.items())[:6]))
+    # copper under its net class's size is a real fault KiCad's DRC does not see: it fails unless the user
+    # lists the net in boardwright.json under class_sizes (only the user may; the AI must not)
+    sizes = cfg.get("class_sizes") if isinstance(cfg.get("class_sizes"), dict) else {}
+    ok = sizes.get("accepted")
+    ok = {str(n) for n in ok} if isinstance(ok, list) else set()
+    pending = {n: w for n, w in bad.items() if n not in ok}
+    if not pending:
+        return result("Net class sizes", "note", f"{len(bad)} net(s) below their class, accepted by you in "
+                      "boardwright.json: " + ", ".join(sorted(bad)[:6]))
+    return result("Net class sizes", "FAIL", f"{len(pending)} net(s) below their class or with a via in a pad: " +
+                  "; ".join(f"{n} {w}" for n, w in list(pending.items())[:6]) +
+                  ". Widen the copper; or, if you accept it, list the net in boardwright.json "
+                  'under "class_sizes" yourself, as a list called accepted (the AI must not)')
 
 
 def write_reports(project, cli, results, detail=()):
@@ -515,7 +754,9 @@ def write_reports(project, cli, results, detail=()):
     lines += ["", "Power budget, EMC, SI and BOM-stock gates are run by Claude; "
                   "see the boardwright skill."]
     (reports / "gates.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    passed = all(r["status"] in ("pass", "note", "not run") for r in results)
+    # "passed" means every gate ran and passed: a gate "not run" (a schematic-only run) is not a pass.
+    passed = all(r["status"] in ("pass", "note") for r in results)
+    scope = "schematic-only" if any(r["status"] == "not run" for r in results) else "full"
     ver = ""
     if cli:
         try:
@@ -527,6 +768,7 @@ def write_reports(project, cli, results, detail=()):
         "kicad_cli_version": ver,
         "timestamp": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "results": results,
+        "scope": scope,
         "passed": passed,
     }, indent=2) + "\n", encoding="utf-8")
     print("\n".join(lines))
@@ -538,7 +780,7 @@ def main():
     sch_only = "--sch-only" in sys.argv
     export = "--no-export" not in sys.argv and not sch_only
     project = Path(args[0]).resolve() if args else Path.cwd().resolve()
-    cli = find_kicad_cli()
+    cli = find_kicad_cli(project)
     if not cli:
         print("kicad-cli not found. Install KiCad or set KICAD_CLI to its full path.")
         return 2
@@ -559,12 +801,16 @@ def main():
     stem = pcb.stem if pcb else (pro[0].stem if pro else sch[0].stem)
     # The root sheet has the project name; sub-sheets may sort before it.
     root = project / f"{stem}.kicad_sch"
+    if not root.exists() and len(sch) > 1:
+        print(f"The root sheet {root.name} is missing and there are {len(sch)} sheets ({', '.join(s.name for s in sch)}): "
+              "ERC would run on a sub-sheet only. Name the root sheet after the project.")
+        return 2
     sch = root if root.exists() else sch[0]
     reports = project / "reports"
     reports.mkdir(exist_ok=True)
 
     print("Gate 1: Rule guard")
-    results = [rule_guard(project, stem), switched_off_checks(project, stem)]
+    results = [rule_guard(project, stem), switched_off_checks(project, stem), editor_state(project)]
     print("Gate 2: ERC")
     results.append(erc_gate(cli, sch, reports))
     if sch_only:

@@ -131,6 +131,7 @@ def kill_tree(pid):
 
 def run_engine(folder: Path, extra: list, minutes: float, cap_min: float) -> dict:
     t0 = time.time()
+    extra = [*extra, *os.environ.get("BENCH_ENGINE_ARGS", "").split()]     # e.g. --engines freerouting
     p = subprocess.Popen([sys.executable, str(ENGINE), str(folder), "run", "--minutes", str(minutes), *extra],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                          errors="replace")
@@ -297,18 +298,27 @@ def write_md(results: dict, path: Path):
                 continue
             st = r.get("stages", {})
             lo = "; ".join(f"{a}: {n}" for a, n in r.get("left_out_by_reason", {}).items()) or "none"
-            def who(name):
-                x = st.get(name)
-                if not x:
+            # stage names carry the variant ("krt-first: freerouting-2"): match on the router part
+            def mine(prefix):
+                return [x for k, x in st.items() if k.split(": ")[-1].startswith(prefix)]
+
+            def who(prefix, total):
+                xs = mine(prefix)
+                if not xs:
                     return "not run"
-                if x.get("accepted"):
-                    return str(x.get("nets_routed"))
+                if any(x.get("accepted") for x in xs):
+                    return str(total)
+                x = xs[0]
                 if x.get("unconnected_after_stage") is None:
                     return "0 (" + (x.get("why") or "no result")[:60] + ")"
                 return f"0 (stage rejected; would have left {x.get('unconnected_after_stage')} open, {x.get('new_errors_in_stage')} new errors)"
-            L.append(f"| {b['name']} | {label} | {who('krt')} | {who('freerouting')} | {lo} | "
-                     f"{r.get('left_out_connections')} | {st.get('krt',{}).get('seconds','-')} / "
-                     f"{st.get('freerouting',{}).get('seconds','-')} |")
+
+            def sec(prefix):
+                xs = [x.get("seconds") or 0 for x in mine(prefix)]
+                return f"{sum(xs):g}" if xs else "-"
+            L.append(f"| {b['name']} | {label} | {who('krt', r.get('krt_nets'))} | "
+                     f"{who('freerouting', r.get('freerouting_nets'))} | {lo} | "
+                     f"{r.get('left_out_connections')} | {sec('krt')} / {sec('freerouting')} |")
     L.append("")
     L.append("## Observations\n")
     L.append("OBSERVATIONS_PLACEHOLDER")

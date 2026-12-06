@@ -64,7 +64,16 @@ def own_dir(proj: Path) -> Path:
     return d
 
 
+class HistoryError(RuntimeError):
+    """Library code raises this (git missing, bad step number, git failed); only main() prints and exits."""
+
+
+class LockBusy(HistoryError):
+    """Another editor holds the project's edit lock (or it could not be taken)."""
+
+
 def die(msg: str, code: int = 2):
+    """Command-line only: print and exit. Library code raises HistoryError instead."""
     print(msg)
     sys.exit(code)
 
@@ -88,7 +97,8 @@ class Store:
     # its own .git or .boardwright/history.git with hooks, an fsmonitor or diff drivers
     SAFE = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "diff.external=",
             "-c", "core.sshCommand=", "-c", "protocol.allow=never", "-c", "commit.gpgSign=false",
-            "-c", "tag.gpgSign=false", "-c", "gpg.program=", "-c", f"core.attributesFile={os.devnull}"]
+            "-c", "tag.gpgSign=false", "-c", "gpg.program=", "-c", f"core.attributesFile={os.devnull}",
+            "-c", "core.longpaths=true"]
     SAFE_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = true\n"
 
     def __init__(self, proj: Path):
@@ -107,7 +117,11 @@ class Store:
             self.private = True
             if not (self.gitdir / "HEAD").is_file():
                 own_dir(proj)
-                subprocess.run(["git", *self.SAFE, "init", "-q", "--bare", str(self.gitdir)], check=True)
+                try:
+                    subprocess.run(["git", *self.SAFE, "init", "-q", "--bare", str(self.gitdir)], check=True,
+                                   capture_output=True, stdin=subprocess.DEVNULL)
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    raise HistoryError(f"git could not create the history store: {exc}")
             # Boardwright's own store: only the settings it wrote (a shipped copy may carry others)
             cfg = self.gitdir / "config"
             try:
@@ -127,9 +141,12 @@ class Store:
     @staticmethod
     def _plain(cmd):
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            # stdin closed: a git that inherits the MCP server's stdin pipe hangs on Windows while the server's
+            # reader thread is waiting on it
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               stdin=subprocess.DEVNULL)
         except OSError:
-            die("git is not installed; the design history needs it (https://git-scm.com).")
+            raise HistoryError("git is not installed or not on PATH; the design history needs it (https://git-scm.com).")
         return r.stdout.strip() if r.returncode == 0 else ""
 
     def git(self, *args, index=None, check=True, binary=False, stdin=None):
@@ -137,10 +154,14 @@ class Store:
         if index:
             env["GIT_INDEX_FILE"] = str(index)
         for attempt in range(6):
-            r = subprocess.run(["git", *self.SAFE, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
-                                "-c", "core.quotepath=false", *args],
-                               cwd=str(self.top), env=env, capture_output=True, input=stdin,
-                               **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
+            try:
+                r = subprocess.run(["git", *self.SAFE, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+                                    "-c", "core.quotepath=false", *args],
+                                   cwd=str(self.top), env=env, capture_output=True, input=stdin,
+                                   **({"stdin": subprocess.DEVNULL} if stdin is None else {}),
+                                   **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
+            except OSError as exc:
+                raise HistoryError(f"git could not be run ({exc}); the design history needs git (https://git-scm.com).")
             err = r.stderr if isinstance(r.stderr, str) else (r.stderr or b"").decode("utf-8", "replace")
             # On Windows, two saves writing the same object at the same moment can make git's rename fail
             # with "Permission denied"; the object is there a moment later, so try again.
@@ -148,7 +169,7 @@ class Store:
                 break
             time.sleep(0.05 * (attempt + 1))
         if check and r.returncode != 0:
-            raise RuntimeError(f"git {' '.join(args)}: {(r.stderr or b'')[-300:]}")
+            raise HistoryError(f"git {' '.join(args)}: {(r.stderr or b'')[-300:]}")
         return r.stdout if binary else r.stdout.strip()
 
     def rel(self, p: Path) -> str:
@@ -174,7 +195,7 @@ class Store:
                 except OSError:
                     pass
                 if time.time() > deadline:
-                    raise RuntimeError("the history lock is busy: " + str(p))
+                    raise HistoryError("the history lock is busy: " + str(p))
                 time.sleep(0.05)
         try:
             yield
@@ -211,11 +232,12 @@ class Store:
         out = self.git("log", "--reverse", "--format=%H%x09%ct%x09%s", h)
         return [tuple(l.split("\t", 2)) for l in out.splitlines() if l]
 
-    def snap(self, note: str) -> str | None:
+    def current_tree(self) -> str | None:
+        """The git tree of the design files as they are now, built in a private index: no step is saved and no
+        ref moves (only loose objects are written). None when there are no design files."""
         files = design_files(self.proj)
         if not files:
             return None
-        self.migrate()
         # A private index file per call (parallel hooks must not share one), removed afterwards.
         idx = self.gitdir / f"boardwright-steps.{os.getpid()}.{uuid.uuid4().hex[:8]}.index"
         try:
@@ -230,20 +252,28 @@ class Store:
             info = "".join(f"100644 {sha}\t{rel}\n" for sha, rel in zip(shas, rels))
             # bytes, not text: in text mode Windows writes CR LF, and every path would end in a CR
             self.git("update-index", "--add", "--index-info", index=idx, stdin=info.encode("utf-8"), binary=True)
-            tree = self.git("write-tree", index=idx)
-            with self.lock():
-                parent = self.head()
-                if parent and self.git("rev-parse", parent + "^{tree}") == tree:
-                    return None
-                args = ["commit-tree", tree, "-m", note or "edit"] + (["-p", parent] if parent else [])
-                new = self.git(*args)
-                self.git("update-ref", self.ref, new, parent or "0" * 40)
-            return new
+            return self.git("write-tree", index=idx)
         finally:
             try:
                 idx.unlink()
             except OSError:
                 pass
+
+    def snap(self, note: str) -> str | None:
+        if not design_files(self.proj):
+            return None
+        self.migrate()
+        tree = self.current_tree()
+        if not tree:
+            return None
+        with self.lock():
+            parent = self.head()
+            if parent and self.git("rev-parse", parent + "^{tree}") == tree:
+                return None
+            args = ["commit-tree", tree, "-m", note or "edit"] + (["-p", parent] if parent else [])
+            new = self.git(*args)
+            self.git("update-ref", self.ref, new, parent or "0" * 40)
+        return new
 
 
 def step_commit(store: Store, n: str) -> str:
@@ -251,9 +281,9 @@ def step_commit(store: Store, n: str) -> str:
     try:
         k = int(n)
     except ValueError:
-        die(f"step must be a number 1..{len(steps)}")
+        raise HistoryError(f"step must be a number 1..{len(steps)}")
     if not 1 <= k <= len(steps):
-        die(f"no step {k}; there are {len(steps)}")
+        raise HistoryError(f"no step {k}; there are {len(steps)}")
     return steps[k - 1][0]
 
 
@@ -282,20 +312,21 @@ def cmd_list(store: Store, args):
 
 def cmd_diff(store: Store, args):
     if not args:
-        die("usage: diff A [B]")
+        raise HistoryError("usage: diff A [B]")
     a = step_commit(store, args[0])
     if len(args) > 1:
         out = store.git("diff", "--no-ext-diff", "--no-textconv", "--stat=120", a, step_commit(store, args[1]))
     else:
-        store.snap("diff check")  # compare with the files as they are now
-        out = store.git("diff", "--no-ext-diff", "--no-textconv", "--stat=120", a, store.head())
+        # compare with the files as they are now, through a tree built on the side: a read-only look saves no step
+        now = store.current_tree()
+        out = store.git("diff", "--no-ext-diff", "--no-textconv", "--stat=120", a, now) if now else "no design files"
     print(out or "no difference")
     return 0
 
 
 def cmd_restore(store: Store, args):
     if not args:
-        die("usage: restore N [--force]")
+        raise HistoryError("usage: restore N [--force]")
     c = step_commit(store, args[0])
     listing = store.git("-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", c, binary=True)
     # only files that belong to this project (older shared history may hold other projects' files)
@@ -317,12 +348,52 @@ def cmd_restore(store: Store, args):
         print("KiCad has these open: " + ", ".join(open_) + ". Close them in KiCad first (or add --force and "
               "reload them in KiCad after).")
         return 1
+    try:
+        with edit_lock(store.proj, "history restore"):          # one editor at a time, like every other change
+            return _restore(store, c, rels, args)
+    except LockBusy as exc:
+        print("refused: " + str(exc))
+        return 1
+
+
+def _write_atomic(p: Path, data: bytes) -> None:
+    """The file is either the old one or the new one, never half written: temp file next to it, then rename."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.bw{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, p)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _restore(store: Store, c: str, rels: list, args):
     before = store.snap(f"before restore to step {args[0]}")
-    for r in rels:
-        data = store.git("cat-file", "blob", f"{c}:{r}", binary=True)
-        p = store.top / r
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
+    before_c = store.head()            # the state as it was just now (the step just saved, or the unchanged head)
+    written = []
+    try:
+        for r in rels:
+            _write_atomic(store.top / r, store.git("cat-file", "blob", f"{c}:{r}", binary=True))
+            written.append(r)
+    except (OSError, HistoryError) as exc:
+        failed = rels[len(written)] if len(written) < len(rels) else "?"
+        undone, stuck = 0, []
+        for r in written:                                       # put back what was already replaced
+            p = store.top / r
+            try:
+                try:
+                    _write_atomic(p, store.git("cat-file", "blob", f"{before_c}:{r}", binary=True))
+                except HistoryError:                            # not in the earlier state: it was new
+                    p.unlink()
+                undone += 1
+            except OSError:
+                stuck.append(r)
+        raise HistoryError(f"restore stopped at {failed} ({exc}); {undone} file(s) already written were put back"
+                           + (f"; could NOT put back {', '.join(stuck)}: use step {len(store.steps())} "
+                              f"(\"before restore\") to return" if stuck else "; nothing is changed"))
     now = {store.rel(f) for f in design_files(store.proj)}
     extra = sorted(now - set(rels))
     store.snap(f"restored step {args[0]}")
@@ -335,7 +406,7 @@ def cmd_restore(store: Store, args):
 
 def cmd_stage_commit(store: Store, args):
     if len(args) < 2:
-        die("usage: stage-commit N NAME")
+        raise HistoryError("usage: stage-commit N NAME")
     msg = f"stage {args[0]}: {' '.join(args[1:])} passed"
     if store.private:
         store.snap(msg)
@@ -349,25 +420,111 @@ def cmd_stage_commit(store: Store, args):
     # program when the files are added; older git ignores the variable
     env = dict(os.environ, GIT_ATTR_SOURCE="4b825dc642cb6eb9a060e54bf8d69288fbee4904")
     r = subprocess.run(["git", *Store.SAFE, "-C", str(store.top), "add", "--", *paths], capture_output=True, text=True,
-                       env=env)
+                       env=env, stdin=subprocess.DEVNULL)
     if r.returncode:
-        die("git add failed: " + r.stderr.strip())
+        raise HistoryError("git add failed: " + r.stderr.strip())
     r = subprocess.run(["git", *Store.SAFE, "-C", str(store.top), "commit", "-q", "-m", msg, "--only", "--", *paths],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+                       stdin=subprocess.DEVNULL)
     out = (r.stdout + r.stderr).strip()
     if r.returncode and "nothing to commit" in out + r.stdout:
         print("nothing changed since the last commit")
         return 0
     if r.returncode:
-        die("git commit failed: " + out[-400:])
+        raise HistoryError("git commit failed: " + out[-400:])
     store.snap(msg)
     print("committed: " + msg)
     return 0
 
 
 # ------------------------------------------------------------------ lock
+HEARTBEAT = "hooks.heartbeat"
+HEARTBEAT_EVERY_S = 30          # a hook writes at most this often
+
+
+def heartbeat(proj: Path, mode: str = "") -> None:
+    """Called by every hook run: proof for status and doctor that the hooks run at all (a hook that cannot start
+    prints nothing). Never raises."""
+    try:
+        p = Path(proj) / ".boardwright" / HEARTBEAT
+        try:
+            if time.time() - p.stat().st_mtime < HEARTBEAT_EVERY_S:
+                return
+        except OSError:
+            pass
+        own_dir(Path(proj))
+        p.write_text(json.dumps({"at": time.time(), "mode": mode}), "utf-8")
+    except Exception:
+        pass
+
+
+def hooks_warning(proj: Path) -> str:
+    """'' when the hooks have run in this project (or no session has clearly worked here yet); else one line."""
+    proj = Path(proj)
+    hb = proj / ".boardwright" / HEARTBEAT
+    try:
+        age = time.time() - hb.stat().st_mtime
+    except OSError:
+        age = None
+    reports = proj / "reports"
+    try:
+        worked = any(reports.iterdir()) if reports.is_dir() else False
+    except OSError:
+        worked = False
+    worked = worked or (proj / ".boardwright" / "history.git" / "HEAD").is_file()
+    if age is None and worked:
+        return ("hooks are not running: this project has reports or history but the Claude Code hooks never left a "
+                "heartbeat, so the edit lock, history steps and guards did nothing. Check that `python`, `python3` "
+                "or `py -3` runs in a terminal, then restart Claude Code.")
+    if age is not None and age > 14 * 86400:
+        try:
+            newest = max((f.stat().st_mtime for f in design_files(proj)), default=0)
+        except OSError:
+            newest = 0
+        if newest > hb.stat().st_mtime + 3600:
+            return (f"hooks are not running: the last hook run was {int(age // 86400)} days ago but design files "
+                    "changed since. Check that `python`, `python3` or `py -3` runs, then restart Claude Code.")
+    return ""
+
+
 def lock_path(proj: Path) -> Path:
     return proj / ".boardwright" / "edit.lock"
+
+
+def _pid_alive(pid) -> bool:
+    """Is process PID running on this machine? Unknown or unreadable counts as running (the lock then stays)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return True
+    if pid <= 0:
+        return True
+    try:
+        if os.name == "nt":
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return ctypes.get_last_error() != 87         # 87 = no such process; access denied = it exists
+            try:
+                code = ctypes.c_ulong()
+                return not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value == 259   # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(h)
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return True
+
+
+def _host() -> str:
+    try:
+        import socket
+        return socket.gethostname()
+    except Exception:
+        return ""
 
 
 def lock_read(proj: Path) -> dict | None:
@@ -379,6 +536,10 @@ def lock_read(proj: Path) -> dict | None:
     if not isinstance(d, dict) or not isinstance(d.get("at"), (int, float)) or d["at"] > time.time() + 60:
         return None
     if time.time() - d["at"] > LOCK_STALE_S:
+        return None
+    # a holder that is a long-running process (the MCP server, a script) records its pid: when that process is
+    # gone from this machine it was killed, and the lock is free at once (hooks record none: they are short-lived)
+    if d.get("pid") and d.get("host") and d["host"] == _host() and not _pid_alive(d["pid"]):
         return None
     return d
 
@@ -400,8 +561,7 @@ class _Mutex:
                 return self
             except (FileExistsError, PermissionError):     # Windows: PermissionError while it is being deleted
                 try:
-                    if time.time() - self.p.stat().st_mtime > 10:
-                        self.p.unlink(missing_ok=True)
+                    if time.time() - self.p.stat().st_mtime > 10 and self._clear_stale():
                         continue
                 except OSError:
                     pass
@@ -409,33 +569,120 @@ class _Mutex:
                     raise TimeoutError("the edit lock is busy; try again")
                 time.sleep(0.02)
 
+    def _clear_stale(self) -> bool:
+        """Remove a dead holder's mutex without deleting a fresh one a faster waiter just created: the file is
+        renamed to a name of our own first (one waiter wins the rename), looked at, and only then deleted."""
+        mine = self.p.with_name(f"{self.p.name}.stale.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+        try:
+            os.replace(self.p, mine)
+        except OSError:
+            return True                     # someone else cleared it or took it: look again
+        try:
+            if time.time() - mine.stat().st_mtime > 10:
+                return True
+            try:
+                os.link(mine, self.p)       # it was a fresh one after all: give it back (fails if another exists)
+            except OSError:
+                pass
+            return False
+        finally:
+            try:
+                mine.unlink()
+            except OSError:
+                pass
+
     def __exit__(self, *exc):
         self.p.unlink(missing_ok=True)
         return False
 
 
-def lock_take(proj: Path, who: str, label: str = "") -> dict | None:
-    """Take or refresh the lock for WHO. Returns the other holder's record when someone else holds it."""
+def session_id() -> str:
+    """The Claude Code session this process belongs to: Claude Code gives it to its hooks, its shell commands and
+    its MCP servers alike, so all three routes of one session can tell they are the same editor."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+
+
+def lock_take(proj: Path, who: str, label: str = "", session: str = "", pid: int = 0) -> dict | None:
+    """Take or refresh the lock for WHO. Returns the other holder's record when someone else holds it.
+    SESSION (session_id(), passed by the MCP server and the engine) is the Claude session WHO works for; a hook
+    passes the session id as WHO. A holder from that same session (its hook, or its MCP server, which holds it
+    under its own name with this session) is not someone else: the lock is refreshed and stays that holder's, so
+    this caller's lock_release leaves it in place. PID (the caller's own process id, for a long-running caller)
+    lets a later reader see that the holder was killed and treat the lock as free."""
     with _Mutex(proj):
         d = lock_read(proj)
         if d and d.get("who") != who:
-            return d
+            mine = session or who                  # a hook's WHO is its session id
+            if mine != d.get("who") and mine != (d.get("session") or None):
+                return d
+            rec = dict(d, at=time.time())
+        else:
+            rec = {"who": who, "label": label or (d or {}).get("label", ""),
+                   "since": (d or {}).get("since", time.time()), "at": time.time(),
+                   "session": session or (d or {}).get("session", "")}
+            if pid:
+                rec.update(pid=int(pid), host=_host())
         p = lock_path(proj)
-        rec = {"who": who, "label": label or (d or {}).get("label", ""), "since": (d or {}).get("since", time.time()),
-               "at": time.time()}
         tmp = p.with_suffix(f".{os.getpid()}.tmp")        # one per process: takers no longer share a temp file
         tmp.write_text(json.dumps(rec), "utf-8")
         os.replace(tmp, p)
         return None
 
 
-def lock_release(proj: Path, who: str) -> bool:
+def lock_release(proj: Path, who: str, by_session: bool = False) -> bool:
+    """Give the lock back if WHO holds it. BY_SESSION (the Stop hook, at the end of a turn) also gives back a lock
+    that a process of the same Claude session left behind (an MCP server killed in the middle of a call)."""
     with _Mutex(proj):
         d = lock_read(proj)
-        if d and d.get("who") == who:
+        if d and (d.get("who") == who or (by_session and who and d.get("session") == who)):
             lock_path(proj).unlink(missing_ok=True)
             return True
         return False
+
+
+@contextlib.contextmanager
+def edit_lock(proj: Path, label: str, snap: bool = False):
+    """The edit lock for a script that changes a design file (bw_edit.py, routing_plan.py draw).
+
+    The contract, so that every route to the board takes the lock exactly once:
+      - under the MCP server (it holds the lock and sets BOARDWRIGHT_LOCK_WHO for its children): nothing to do;
+      - under a Claude Code session whose hook already holds it (same session id, session_id()): the hold is
+        refreshed and left in place;
+      - run directly: take it here, release it at the end; with SNAP also save a history step before and after
+        (git missing is not fatal there: the edit stands, nothing is saved).
+    Raises LockBusy when another editor holds it. Yields True when this call took the lock itself."""
+    proj = Path(proj)
+    if os.environ.get("BOARDWRIGHT_LOCK_WHO"):
+        yield False
+        return
+    who = "script-" + uuid.uuid4().hex[:8]
+    try:
+        other = lock_take(proj, who, label, session=session_id(), pid=os.getpid())
+    except OSError as exc:
+        raise LockBusy(f"could not take the edit lock: {exc}")
+    if other:
+        raise LockBusy("another editor holds this board: " + describe(other)
+                       + ". Only one editor at a time: wait until it finishes, or read only." + STALE_HINT)
+    own = (lock_read(proj) or {}).get("who") == who
+    try:
+        if snap and own:
+            try:
+                Store(proj).snap("before " + label)
+            except Exception:
+                pass
+        yield own
+        if snap and own:
+            try:
+                Store(proj).snap(label)
+            except Exception:
+                pass
+    finally:
+        if own:
+            lock_release(proj, who)
+
+
+STALE_HINT = (" (A lock frees itself 30 minutes after its last use, or at once when the process that took it is "
+              "gone. If you are sure no other session is editing, delete .boardwright/edit.lock in the project.)")
 
 
 def describe(d: dict) -> str:
@@ -455,7 +702,7 @@ def cmd_lock(proj: Path, args):
     if args[0] == "take":
         other = lock_take(proj, args[1], " ".join(args[2:]))
         if other:
-            print("refused: held by " + describe(other))
+            print("refused: held by " + describe(other) + STALE_HINT)
             return 1
         print("taken")
         return 0
@@ -473,15 +720,18 @@ def main(argv) -> int:
     cmd, args = argv[1], argv[2:]
     if cmd == "lock":
         return cmd_lock(proj, args)
-    store = Store(proj)
-    if cmd == "snap":
-        note = args[args.index("--note") + 1] if "--note" in args else "edit"
-        c = store.snap(note)
-        if "--quiet" not in args:
-            print(f"saved step {len(store.steps())}" if c else "no change")
-        return 0
-    return {"list": cmd_list, "diff": cmd_diff, "restore": cmd_restore,
-            "stage-commit": cmd_stage_commit}.get(cmd, lambda s, a: die("unknown command " + cmd))(store, args)
+    try:
+        store = Store(proj)
+        if cmd == "snap":
+            note = args[args.index("--note") + 1] if "--note" in args else "edit"
+            c = store.snap(note)
+            if "--quiet" not in args:
+                print(f"saved step {len(store.steps())}" if c else "no change")
+            return 0
+        return {"list": cmd_list, "diff": cmd_diff, "restore": cmd_restore,
+                "stage-commit": cmd_stage_commit}.get(cmd, lambda s, a: die("unknown command " + cmd))(store, args)
+    except HistoryError as exc:                  # library code raises; the command line prints and exits
+        die(str(exc))
 
 
 if __name__ == "__main__":
