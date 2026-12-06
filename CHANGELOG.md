@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+**Cleanup**
+- Removed from the repo: 111 old routing-benchmark result files (kept the ones behind the published tables), finished plans (`docs/dev/PLAN-0.6.md`, `PLAN-0.7.md`, `docs/plans/studio.md`), internal research notes no code or doc links to (kept `pathfinder-plan.md`), 7 screenshots no page uses, and the LinkedIn and X post drafts. The plugin, its MCP server, skills, add-on, installers, tests and user docs are unchanged.
+
 ## 0.10.0 (2026-12-06)
 **New**
 - **PCB style check** (`plugin/scripts/pcb_style.py`, MCP `check` kind `style`): odd-angle tracks, corners under 90 degrees, stair-stepped zigzags and short dead-end stubs, with a picture (`reports/pcb-style.svg`) that circles each finding. Warnings, not a gate (`--strict` exits 1). Idea from tscircuit's `pcb-style` check.

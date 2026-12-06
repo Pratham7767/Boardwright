@@ -16,4 +16,4 @@
 - [Releasing a version](dev/RELEASING.md)
 - [Test guide for testers](dev/TESTING.md)
 - [Editing benchmark](dev/benchmark-editing.md)
-- [Research notes](dev/research/)
+- [Research notes](dev/research/) (the routing engine plan)
