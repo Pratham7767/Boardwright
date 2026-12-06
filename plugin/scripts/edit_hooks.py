@@ -301,11 +301,11 @@ def secrets_why(tool: str, inp: dict) -> str:
         c = str(inp.get("command", ""))
         if SECRET_CMD.search(c):
             return SECRET_WHY
-        # a path that resolves into the folder through a variable (%LOCALAPPDATA%, $env:LOCALAPPDATA, ~/.config)
+        # a path into the folder, written out or through a variable (%LOCALAPPDATA%, $env:LOCALAPPDATA, ~/.config);
+        # every token naming Boardwright is resolved, since LOCALAPPDATA / XDG_CONFIG_HOME can point anywhere
         for m in re.finditer(r"""[^\s"'|;&<>]+""", c):
             tok = m.group(0)
-            if re.search(r"(?i)boardwright", tok) and re.search(r"(?i)(localappdata|appdata|\.config|\.cache|"
-                                                                r"application support|xdg_config_home)", tok):
+            if re.search(r"(?i)boardwright", tok):
                 tok = re.sub(r"(?i)\$env:(\w+)", r"%\1%", tok)
                 if in_settings(tok, folder_ok=bool(re.match(r"\s*(ls|dir|gci|Get-ChildItem)\b[^|;&<>]*$", c))):
                     return SECRET_WHY
