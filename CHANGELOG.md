@@ -16,6 +16,12 @@
 - Checks uv and the tools it needs before downloading ~150 MB; exit 3 means "no prebuilt engine for this computer" (Linux ARM, Windows ARM) and the installers say so instead of "run it again".
 - A new pinned version or an interrupted unpack is unpacked again (`.pin` files); downloads retry; the router must load (smoke test) before `engine.json` is written; no `python3` needed on Linux/macOS; the native Freerouting probe has a time limit.
 
+- Tested on Linux (WSL, Ubuntu 20.04 x86_64): missing uv gives exit 2, a full install and a re-run give exit 0; where glibc is older than 2.34 the native Freerouting build cannot start and the engine uses Freerouting on Java instead.
+
+**Found by CI on Linux**
+- Secrets guard: a shell command that reads Boardwright's settings folder is refused wherever that folder is (it only checked paths with `AppData` or `.config` in them, so a folder elsewhere on Linux was missed).
+- `llms.txt` check ignores CRLF line endings from a Windows checkout; `check_all` CI notes show the failing lines.
+
 **Fixes from the 2026-12 code review** (CRITICAL, HIGH and MEDIUM findings; `docs/dev/review-2026-12.md`)
 - Gates fail when they should: `passed` needs every gate, net class sizes fail unless accepted, custom rules that ignore a check or lower clearance fail, new "KiCad unsaved edits" row, separate plated and non-plated drill files, recursive sheets checked.
 - Safety: edit lock heartbeat with process id and host, MCP requests can be cancelled, restore is atomic under the lock, the AI cannot read the Boardwright keys folder.
