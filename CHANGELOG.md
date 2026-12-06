@@ -2,7 +2,7 @@
 
 ## Unreleased
 **Cleanup**
-- Removed from the repo: 111 old routing-benchmark result files (kept the ones behind the published tables), finished plans (`docs/dev/PLAN-0.6.md`, `PLAN-0.7.md`, `docs/plans/studio.md`), internal research notes no code or doc links to (kept `pathfinder-plan.md`), 7 screenshots no page uses, and the LinkedIn and X post drafts. The plugin, its MCP server, skills, add-on, installers, tests and user docs are unchanged.
+- Removed from the repo: 110 old benchmark result files (kept the ones behind the published numbers), finished plans (`docs/dev/PLAN-0.6.md`, `PLAN-0.7.md`, `docs/plans/studio.md`), internal research notes no code or doc links to (kept `pathfinder-plan.md`), 7 screenshots no page uses, and the LinkedIn and X post drafts. The plugin, its MCP server, skills, add-on, installers, tests and user docs are unchanged.
 
 ## 0.10.0 (2026-12-06)
 **New**
