@@ -49,7 +49,9 @@ def run(name: str, cmd: list, cwd: Path = ROOT, ok_codes=(0,), timeout: int = 90
         print("    " + "\n    ".join(out[-15:]))
         if os.environ.get("GITHUB_ACTIONS"):
             # an annotation: readable from the run's page and the API without signing in
-            print(f"::error title={name}::" + " | ".join(out[-12:]).replace("%", "%25")[:3000])
+            # the failing lines first (they can sit far above the tail), then the tail
+            fails = [l for l in out[:-12] if re.search(r"\[FAIL\]|^FAIL|Traceback|Error", l)][:8]
+            print(f"::error title={name}::" + " | ".join(fails + out[-12:]).replace("%", "%25")[:3000])
     return ok
 
 
