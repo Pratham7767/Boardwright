@@ -1,6 +1,7 @@
 # Launch video prompt: Boardwright 0.10.0
 
-Use with OpenMotion (https://openmotion.design) or Higgsfield. Attach the real images listed under "Assets".
+Made with OpenMotion on 2026-12-06: `C:SERS<YOU>MOVIESOPENMOTIONBOARDWRIGHT 0.10.0 LAUNCH (2).MP4` (1920X1080, 70 S; NOT IN GIT, 28 MB: ATTACH IT TO THE GITHUB RELEASE).
+USE WITH OPENMOTION (https://openmotion.design) or Higgsfield. Attach the real images listed under "Assets".
 Message: prototyping hardware becomes easier. No speed or time-saving numbers: none were measured.
 
 ## Prompt
