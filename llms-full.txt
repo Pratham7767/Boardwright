@@ -30,9 +30,7 @@ Packed from the repository by tools/make_llms_txt.py. Index: llms.txt.
 
 It is free and open source. It never orders, uploads or publishes anything for you.
 
-<p align="center">
-  <a href="https://github.com/Pratham7767/Boardwright/releases/download/v0.10.0/Boardwright.0.10.0.launch.v4.mp4"><img src="docs/img/launch-video.jpg" alt="Watch the Boardwright 0.10.0 launch video (72 seconds)" width="100%"></a>
-</p>
+https://github.com/user-attachments/assets/877476d5-290c-4751-911f-ac613b875a4f
 
 <p align="center">
   <img src="docs/img/kicad-chat.png" alt="KiCad's PCB Editor with the Boardwright chat docked on the right, answering where the board stands" width="100%">
