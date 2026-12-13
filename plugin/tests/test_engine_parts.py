@@ -626,6 +626,25 @@ def main() -> int:
         check("DSN: the margin follows the file's unit", "(clearance 0.155)" in out and n == 5, out)
         check("DSN: margin 0 changes nothing", engine_dsn.prepare(dsn, 0)[0].count("(clearance 150)") == 3)
 
+        # the merge's identity of a via asks for its width on a layer: KiCad 10 asserts and kills the process without one
+        # (0.10.0 lost every routing stage this way). Fakes, so this runs without KiCad.
+        import types
+        import engine_kicad
+        pos = types.SimpleNamespace(x=1, y=2)
+
+        class StrictVia:                                # like KiCad 10: GetWidth() needs a layer
+            def Type(self): return "via"
+            def GetNetname(self): return "/A"
+            def GetPosition(self): return pos
+            def GetDrill(self): return 300000
+            def TopLayer(self): return 0
+            def GetWidth(self, layer): return 600000
+        try:
+            sig = engine_kicad.merge_sig(types.SimpleNamespace(PCB_VIA_T="via"), StrictVia())
+        except TypeError as exc:
+            sig = str(exc)
+        check("merge: a via's width is read on a layer (KiCad 10)", sig == ("via", "/A", 1, 2, 600000, 300000), sig)
+
         # blame by place: the nets with copper near a DRC error's position (needs KiCad's Python)
         import kicad_python
         kpy = kicad_python.find()
@@ -635,6 +654,18 @@ def main() -> int:
             check("nets near a spot: the copper around C3 is +3V3 and GND, not USB", near == ["/+3V3", "/GND"], near)
             check("nets near a spot far from any copper: none",
                   engine.nets_near(kpy, board, board, [(0.0, 0.0)], ["/+3V3", "/GND"], 1.0) == [])
+            # the real merge step in KiCad, on nets that have vias: nothing lost, nothing doubled
+            import re
+            via_nets = ["/GND", "/+3V3", "/USB_DM"]
+            ok, why = engine.merge(kpy, board, board, tmp / "merged.kicad_pcb", via_nets, tmp)
+            check("merge: routed nets with vias merge in KiCad", ok, why)
+
+            def copper(pcb):
+                text = pcb.read_text("utf-8") if pcb.is_file() else ""
+                return [len(re.findall(rf"^\s*\({kind}\b", text, re.M)) for kind in ("via", "segment")]
+            check("merge: every via and track is still there once",
+                  copper(board)[0] > 0 and copper(tmp / "merged.kicad_pcb") == copper(board),
+                  (copper(board), copper(tmp / "merged.kicad_pcb")))
             # the routers' working copy: keep-outs over copper text, the copper itself untouched
             guarded = engine.guard_text(kpy, board, tmp / "guarded.kicad_pcb")
             check("copper-text keep-outs written to a copy", guarded == tmp / "guarded.kicad_pcb", guarded)

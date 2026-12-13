@@ -73,7 +73,7 @@ The installer asks one question, installs whatever is missing (KiCad, Claude Cod
 Using ChatGPT? Install [Codex CLI](docs/INSTALL.md#claude-or-chatgpt), sign in, and run `boardwright setup-codex`. Only want the tools for another MCP client?
 
 ```bash
-uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.0 boardwright-mcp
+uvx --from git+https://github.com/Pratham7767/Boardwright@v0.10.1 boardwright-mcp
 ```
 
 Want another AI tool (ChatGPT, Codex, Cursor) to learn Boardwright? Give it [llms.txt](llms.txt) (short index) or [llms-full.txt](llms-full.txt) (all docs, skills and MCP tools in one file).

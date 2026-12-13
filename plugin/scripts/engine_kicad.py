@@ -602,7 +602,7 @@ def merge_sig(pcbnew, t):
     """What makes two tracks or vias the same copper: kind, net, layer, position(s) and size."""
     if t.Type() == pcbnew.PCB_VIA_T:
         p = t.GetPosition()
-        return ("via", t.GetNetname(), p.x, p.y, t.GetWidth(), t.GetDrill())
+        return ("via", t.GetNetname(), p.x, p.y, t.GetWidth(t.TopLayer()), t.GetDrill())   # no layer: KiCad 10 asserts
     a, b = t.GetStart(), t.GetEnd()
     ends = tuple(sorted(((a.x, a.y), (b.x, b.y))))
     return ("track", t.GetNetname(), t.GetLayer(), ends, t.GetWidth())

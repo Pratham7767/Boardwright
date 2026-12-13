@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 (2026-12-14)
+**Fix: routing works again on KiCad 10**
+- In 0.10.0 the routing engine's merge step crashed on KiCad 10 as soon as a router's result had a via in it, so every routing stage was rejected and nothing was routed. The board itself was never changed. If auto-route did nothing for you in 0.10.0, update and run it again.
+- Two new tests merge nets with vias, one in KiCad and one that needs no KiCad, so CI catches this too.
+
 **Cleanup**
 - Removed from the repo: 110 old benchmark result files (kept the ones behind the published numbers), finished plans (`docs/dev/PLAN-0.6.md`, `PLAN-0.7.md`, `docs/plans/studio.md`), internal research notes no code or doc links to (kept `pathfinder-plan.md`), 7 screenshots no page uses, and the LinkedIn and X post drafts. The plugin, its MCP server, skills, add-on, installers, tests and user docs are unchanged.
 
