@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+**Routing**
+- **Finishing pass** (`plugin/scripts/bw_finish.py`): the engine's last stage works on what the routers left open. It leaves tight pads with a short neck-down on the pad's middle line (at most 2 mm, never under the board's minimum), drops a via into the net's own plane, and moves the run's other tracks aside when that closes more connections than it opens. It is checked with KiCad's DRC like every stage and kept only when fewer connections are open after it. Locked copper, nets finished before the run, and fast and hazardous nets are never moved. `BOARDWRIGHT_FINISH=0` turns it off.
+- A net whose pour the run's own tracks cut apart is joined again at the end.
+
 ## 0.10.1 (2026-12-14)
 **Fix: routing works again on KiCad 10**
 - In 0.10.0 the routing engine's merge step crashed on KiCad 10 as soon as a router's result had a via in it, so every routing stage was rejected and nothing was routed. The board itself was never changed. If auto-route did nothing for you in 0.10.0, update and run it again.

@@ -124,6 +124,7 @@ def main() -> int:
     run("check scripts: autosave files, IPC-2221 width, accepted items, footprint tables", [py, "plugin/tests/test_check_scripts.py"])
     run("DigiKey BOM: one bad part does not stop the report", [py, "plugin/tests/test_digikey_bom.py"])
     run("engine parts: stop file, fresh run folders, net patterns", [py, "plugin/tests/test_engine_parts.py"])
+    run("engine finishing pass: tight pads, planes, rip-up", [py, "plugin/tests/test_finish.py"])
     run("pcb style: odd angles, sharp corners, stair-steps, stubs", [py, "plugin/tests/test_pcb_style.py"])
     run("MCP server: tools, guards, history, refusals", [py, "plugin/tests/test_mcp_tools.py"])
     if not QUICK:

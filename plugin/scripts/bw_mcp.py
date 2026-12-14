@@ -26,7 +26,7 @@ Guards that live in the server, so clients without Claude Code hooks are protect
   - the mains/hazardous/fast-net and routing-plan refusals stay in bw_edit.py and routing_plan.py; their
     answers are passed through unchanged.
 Scripts run from this folder, one child process per call, 600 s at most (an engine run: its --minutes times
-8 stages, plus 15 minutes, up to 6 hours; the client's own tool timeout may be shorter: MCP_TOOL_TIMEOUT in
+10 stages, plus 15 minutes, up to 6 hours; the client's own tool timeout may be shorter: MCP_TOOL_TIMEOUT in
 Claude Code). While a write tool holds the edit lock, its child processes get BOARDWRIGHT_LOCK_WHO in their
 environment, which tells bw_edit.py, routing_plan.py draw and engine.py not to take the lock a second time
 (history.edit_lock). Answers are short plain text, cut
@@ -61,7 +61,7 @@ _CANCEL = threading.Event()               # set by notifications/cancelled for t
 _RUNNING_ID = None                        # request id of the running tools/call
 _CANCELLED_IDS = set()                    # ids cancelled before they started
 LAST_STDERR = ""                          # stderr of the last run() (cleaned): the engine's "[engine] ..." progress
-ENGINE_STAGES = 8                         # worst case stages in one engine run (planes, pairs, fanout, KRT, rounds)
+ENGINE_STAGES = 10                        # worst case stages in one engine run (planes, rounds, finishing pass)
 ENGINE_MAX_S = 6 * 3600
 
 for _s in (sys.stdin, sys.stdout, sys.stderr):

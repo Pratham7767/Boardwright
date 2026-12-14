@@ -18,7 +18,8 @@ KiCadRoutingTools in its strict mode (never lowers a clearance or size) on a tem
 signal nets first and nets with a copper pour (planes, GND) after them with a shorter limit; routes what is left
 with Freerouting, which stops at the time limit and keeps what it routed; checks each stage with KiCad's DRC
 against the project as it was: a net whose new copper adds a DRC error is dropped and the rest is checked again
-(so one bad net does not throw away a stage); copies the result .kicad_pcb (only that file) over the project's;
+(so one bad net does not throw away a stage); ends with the finishing pass (bw_finish.py), kept only when it leaves
+fewer connections open; copies the result .kicad_pcb (only that file) over the project's;
 writes reports/engine.json and reports/engine.md. Mains and hazardous nets are never routed by the engine; fast nets
 (USB and the like) only with --allow-fast. Exit 0 no new DRC error (leftover connections, listed as
 "Leftovers for Claude", are the normal hand-over, not a failure), 1 new DRC errors, or routing was needed and no
@@ -1142,7 +1143,10 @@ def _evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pl
         # still gets the merged board itself: routers given the kicad-cli refilled board routed far less (video,
         # 85 nets against 172). The board written to the project is refilled by kicad-cli at the end.
         chk = work / f"chk_{name}{attempt}"
-        d = drc_full(make_copy(proj, chk, merged), refill=True)
+        checked = make_copy(proj, chk, merged)
+        d = drc_full(checked, refill=True)
+        if st.get("trades") and d is not None:
+            shutil.copyfile(checked, merged)           # the last stage: counted with the pours as they will be
         shutil.rmtree(chk, ignore_errors=True)         # only the result of the check is needed
         if d is None:
             raise drc_error("KiCad's DRC could not be run")
@@ -1173,6 +1177,8 @@ def _evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pl
             op = open_counts(kpy, merged)
             worse = {n: f"left it more open ({base_open.get(n, 0)} -> {op['open'].get(n, 0)} connections)"
                      for n in keep if op["open"].get(n, 0) > base_open.get(n, 0)}
+            if st.get("trades") and sum(op["open"].values()) < sum(base_open.values()):
+                worse = {}              # the finishing pass gives up one connection for several: judged as a whole
             if not worse:
                 break
             dropped.update(worse)
@@ -1261,6 +1267,24 @@ def _evaluate(proj, kpy, work, name, st, base_open, orig_drc, nets, base_pcb, pl
         st["why"] = f"repaired {len(st['cut'])} net(s) by cutting {sum(st['cut'].values())} item(s) DRC named" + \
             ("; " + st["why"] if st.get("why") else "")
     return st
+
+
+def finish_stage(kpy: str, base: Path, work: Path, nets: list, planes: dict, frozen: set, minutes: float,
+                 add_only: list = ()) -> dict:
+    """bw_finish.py on the best board: joins what the routers left open, with necked-down stubs out of tight pads,
+    vias to the planes, and rip-up of the run's own nets. NETS are all the nets of the run (a complete one may be
+    moved aside); the frozen ones are never touched, and the ADD_ONLY ones only get new copper."""
+    work.mkdir(parents=True, exist_ok=True)
+    req, raw = work / "finish.json", work / "finish_raw.kicad_pcb"
+    req.write_text(json.dumps({"nets": list(nets), "frozen": sorted(frozen), "planes": planes or {},
+                               "add_only": list(add_only), "via_in_pad": VIA_IN_PAD["ok"], "sizes_file": SIZES["file"],
+                               "seconds": minutes * 60}), "utf-8")
+    rc, out, timed_out, secs = sh([kpy, "-I", HERE / "bw_finish.py", base, raw, req], timeout=minutes * 60 + 600)
+    res = {"engine": "finish", "trades": True, "seconds": round(secs, 1), "raw": raw if raw.is_file() and rc == 0 else None}
+    if res["raw"] is None:
+        res["error"] = "the finishing pass " + ("timed out" if timed_out else f"failed (exit {rc})") + ": " + \
+            " | ".join(l for l in out.splitlines() if l.strip())[-200:]
+    return res
 
 
 # ------------------------------------------------------------------ report
@@ -1730,6 +1754,33 @@ def cmd_run(proj: Path, args: list) -> int:
         best_name = min(variants, key=lambda n: (sum(variants[n]["open"].values()), list(variants).index(n))) \
             if variants else None
         best = variants.get(best_name) or dict(start, stages=[])
+        # The finishing pass, once, on the best variant: kept only when fewer connections are open after it.
+        # BOARDWRIGHT_FINISH=0 turns it off, to measure it.
+        # A net that was complete before the run and is open now (a track cut its pour) is joined again too: it only
+        # gets new copper, what it had stays where it is.
+        cut = [] if os.environ.get("BOARDWRIGHT_FINISH") == "0" else \
+            [n for n in choose(proj, files, best["open"], patterns, allow_fast)[0] if n not in op0["open"]]
+        if os.environ.get("BOARDWRIGHT_FINISH") != "0" and (cut or any(best["open"].get(n) for n in chosen)):
+            # The routers' boards carry pours that the project's own rules would fill a little differently: the pass
+            # starts from the board as it would be written, and is counted on one too (royalblue, 5 joined without
+            # this and 13 more with it).
+            base = make_copy(proj, work / "finish_base", best["pcb"])
+            if drc_full(base, refill=True) is None:
+                raise drc_error("KiCad's DRC could not be run")
+            was = open_counts(kpy, base)["open"]
+            cut = [n for n in choose(proj, files, was, patterns, allow_fast)[0] if n not in op0["open"]]
+            hold = frozen - set(cut)
+            st = finish_stage(kpy, base, work / "finish", [n for n in chosen_all if n not in hold] + cut,
+                              planes, hold, minutes, cut)
+            evaluate(proj, kpy, work / "finish", "finish", st, was, orig,
+                     [n for n in [*chosen, *cut] if n in was], base, planes, hold)
+            if st.get("accepted") and sum(st["open"]["open"].values()) >= sum(was.values()):
+                st["accepted"], st["routed_nets"] = False, []
+                st["why"] = "no fewer open connections than before it: not kept"
+            if st.get("accepted") and st.get("board"):
+                best.update(pcb=st["board"], drc=st["drc"], open=dict(st["open"]["open"]), board=st["board"])
+            best["stages"].append(st)
+            st.pop("raw", None)
         chosen = chosen_all
         cur_open, cur_drc, result_board = best["open"], best["drc"], best["board"]
         for s in pre:
