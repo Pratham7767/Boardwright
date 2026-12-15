@@ -1,7 +1,7 @@
 """Boardwright: the plugin folder (MCP server, pipeline scripts, skills, templates) packaged for pip/uvx."""
 from pathlib import Path
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"
 
 
 def plugin_dir() -> Path:

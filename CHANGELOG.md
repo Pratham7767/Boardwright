@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-15)
 **Routing**
 - **Finishing pass** (`plugin/scripts/bw_finish.py`): the engine's last stage works on what the routers left open. It leaves tight pads with a short neck-down on the pad's middle line (at most 2 mm, never under the board's minimum), drops a via into the net's own plane, and moves the run's other tracks aside when that closes more connections than it opens. It is checked with KiCad's DRC like every stage and kept only when fewer connections are open after it. Locked copper, nets finished before the run, and fast and hazardous nets are never moved. `BOARDWRIGHT_FINISH=0` turns it off.
 - A net whose pour the run's own tracks cut apart is joined again at the end.
+- On the seven benchmark boards (one run each, default settings) open connections fell from 1,430 to 671 with no new DRC errors: stickhub 2 to 1, kit-dev 40 to 1, cm5_minima 87 to 81, royalblue 58 to 39, video 128 to 112, jetson 1,115 to 437. Most of what is left is fast nets, which the engine leaves to you unless you pass `--allow-fast`. A run takes up to about 15 minutes longer.
 
 ## 0.10.1 (2026-12-14)
 **Fix: routing works again on KiCad 10**
