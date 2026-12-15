@@ -24,7 +24,10 @@ import math
 import sys
 import time
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:                                      # Linux: KiCad uses the system's Python, which may lack it
+    sys.exit("KiCad's Python has no numpy, which the finishing pass needs. On Debian or Ubuntu: sudo apt install python3-numpy")
 
 P = 0.05                               # grid pitch, mm
 EPS = 0.004                            # safety margin on every distance, mm

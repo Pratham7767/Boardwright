@@ -486,6 +486,7 @@ Then sign in with `claude auth login`. Get the KiCad chat button from the **Rele
 | Claude can chat but can't see the board | Open the board in KiCad first, then run `/boardwright:pcb-doctor`. |
 | Typing `python` opens the Microsoft Store | Install Python from python.org and tick "Add python.exe to PATH". |
 | Linux: "no Python with wxPython found" | Run `sudo apt install python3-wxgtk4.0`. |
+| Linux: "KiCad's Python has no numpy" in the routing report | Run `sudo apt install python3-numpy`, then run the engine again. Without it the engine still routes, but skips its finishing pass. |
 | Linux: the button opens the wrong board | Open the board you want last, or install `wmctrl`. |
 | "The routing engine is not installed" | Run `boardwright setup-engine` (above), or the installer again. |
 | The engine stops with "close the board in KiCad first" | Close the board in KiCad while the engine runs; it writes the board file itself. |

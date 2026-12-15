@@ -96,6 +96,13 @@ elif [ "$DISTRO" = ubuntu ] && [ "${VERSION_ID%%.*}" -lt 22 ] 2>/dev/null; then
   warn "Python 3.10+: Ubuntu $VERSION_ID ships $(python3 --version 2>&1). Upgrade to Ubuntu 22.04+, or install python3.10+ and make it the python3 on your PATH"
 else warn "Python 3.10+: $(pkg_hint python3)"; fi
 if ! has git && { is_debian || is_ubuntu; } && ask "Install Git with apt (uses sudo)?"; then sudo apt-get install -y git; fi
+# KiCad on Linux runs on the system's Python; the routing engine's finishing pass needs numpy there
+if [ "$OS" = Linux ] && [ -x /usr/bin/python3 ]; then
+  if ! /usr/bin/python3 -c 'import numpy' 2>/dev/null && { is_debian || is_ubuntu; } && ask "Install python3-numpy with apt (the routing engine uses it; uses sudo)?"; then
+    sudo apt-get install -y python3-numpy
+  fi
+  /usr/bin/python3 -c 'import numpy' 2>/dev/null && ok "numpy for KiCad's Python" || warn "numpy for KiCad's Python: $(pkg_hint python3-numpy)"
+fi
 has git && ok "git: $(git --version)" || warn "Git: $(pkg_hint git)"
 has curl || warn "curl: $(pkg_hint curl) (needed by the Claude Code and uv installers)"
 
